@@ -1,11 +1,12 @@
-# Rastreador — firmware do M5Stack StickS3 (MicroPython / UIFlow 2.0)
+# Rastreador - firmware do M5Stack StickS3 (MicroPython / UIFlow 2.0)
 #
-# NÃO é um arquivo autônomo: este código vai dentro de um bloco "Execute mpy code"
+# NAO e um arquivo autonomo: este codigo vai dentro de um bloco "Execute mpy code"
 # no Setup do UIFlow 2.0 (o UIFlow o coloca dentro de def setup(), depois de M5.begin()).
-# "import time" e "import os" vêm do bloco de imports do UIFlow; M5, Imu, Power, BtnA e
-# Widgets também são fornecidos pelo UIFlow. Por estar dentro de uma função, o estado
-# "global" é mutado via listas/dicionários (st, scr, rs, chg_t).
+# "import time" e "import os" vem do bloco de imports do UIFlow; M5, Imu, Power, BtnA e
+# Widgets tambem sao fornecidos pelo UIFlow. Por estar dentro de uma funcao, o estado
+# "global" e mutado via listas/dicionarios (st, scr, rs, chg_t).
 # Veja firmware/README.md.
+# Mantenha este arquivo so com caracteres ASCII (sem acentos): o UIFlow pode estragar o resto.
 import struct, math, bluetooth
 try:
   import network
@@ -60,7 +61,7 @@ class BLEUart:
     self.adv_fail = 0
     self.adv()
   def reset(self):
-    # pilha do Bluetooth travada: desliga, liga e registra o serviço de novo
+    # pilha do Bluetooth travada: desliga, liga e registra o servico de novo
     try:
       self.ble.active(False)
       time.sleep_ms(200)
@@ -68,7 +69,7 @@ class BLEUart:
     except Exception as e:
       print('BLE reset erro', e)
   def keep_adv(self):
-    # desconectado: volta a anunciar a cada 5 s (o anúncio dentro do irq às vezes falha e o Stick some da lista)
+    # desconectado: volta a anunciar a cada 5 s (o anuncio dentro do irq as vezes falha e o Stick some da lista)
     if self.conns or time.ticks_diff(time.ticks_ms(), self.adv_t) < 5000:
       return
     self.adv_t = time.ticks_ms()
