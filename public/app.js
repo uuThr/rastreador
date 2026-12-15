@@ -1,0 +1,418 @@
+/* Rastreador — tela ao vivo, sincronização com o Stick, histórico e detalhe. */
+const { BLK_N, BLK_B, ZONES, zoneOf, gpsStats, buildRaw, mergeRaw, analyze, attachGps, keepGps } = Analysis;
+const ICON = {
+  bt:   '<path d="M12.5 2v7.6L8.7 5.8 7.3 7.2 12.1 12l-4.8 4.8 1.4 1.4 3.8-3.8V22h1l5.7-5.7-4.3-4.3 4.3-4.3L13.5 2h-1zm2 4.4 1.9 1.9-1.9 1.9V6.4zm0 7.4 1.9 1.9-1.9 1.9v-3.8z"/>',
+  play: '<path d="M8 5v14l11-7z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+};
+const $ = id => document.getElementById(id);
+const dec = new TextDecoder();
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ================== estado ================== */
+let mode = +localStorage.getItem('mode') || 0;
+let live = { state: -1, el: 0, steps: 0, cad: 0, inten: 0, maxa: 0, spr: 0, bat: 255 };
+let liveDist = 0, lastSteps = 0;
+let gps = [], gpsWatch = null, wakeLock = null;
+let sync = null;          // estado da sincronização com o Stick
+let calib = +localStorage.getItem('calib') || 1.0;
+let liveBlk = null;       // blocos brutos recebidos ao vivo (corrida)
+// calibração antiga (sem data) entra com data mínima: sobe pra nuvem se lá não houver nada, mas não sobrescreve
+if (localStorage.getItem('calib') && !localStorage.getItem('calibAt')) localStorage.setItem('calibAt', '1');
+function setCalib(v, fromCloud) {
+  calib = v; localStorage.setItem('calib', calib.toFixed(3));
+  if (!fromCloud) { localStorage.setItem('calibAt', String(Date.now())); Cloud.kick(); }
+}
+
+/* ================== util ================== */
+const fmtT = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), r = s % 60;
+  return h ? h + ':' + String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0') : m + ':' + String(r).padStart(2, '0'); };
+const fmtPace = sPerKm => (!isFinite(sPerKm) || sPerKm <= 0 || sPerKm > 1800) ? "-'--\"" : Math.floor(sPerKm / 60) + "'" + String(Math.round(sPerKm % 60)).padStart(2, '0') + '"';
+const km = m => ((m || 0) / 1000).toFixed(2).replace('.', ',');
+const strideLen = a => (1.0 + 1.6 * Math.max(0, Math.min(1, (a - 0.12) / (1.2 - 0.12))));
+
+/* ================== Bluetooth ================== */
+async function connect() {
+  try {
+    await BLE.connect({ onPacket: onPkt, onDisconnect: onDisc });
+    await BLE.send('T' + Math.floor(Date.now() / 1000));
+    await BLE.send('M' + mode);
+    setConn(true);
+  } catch (e) { $('hint').textContent = 'Não conectou: ' + (e.message || e); }
+}
+const send = s => BLE.send(s);
+function onDisc() { setConn(false); if (sync) { syncMsg('Conexão caiu. Conecte e sincronize de novo — nada foi apagado.'); syncBar(null); sync = null; } }
+function setConn(on) {
+  $('conn').className = 'conn' + (on ? ' on' : '');
+  $('conn').lastChild.textContent = on ? 'Stick conectado' : 'desconectado';
+  if (!on) { live.state = -1; document.body.classList.remove('rec'); stopGps(); }
+  render();
+}
+
+function onPkt(v) {
+  const k = String.fromCharCode(v.getUint8(0));
+  if (k === 'S') {
+    const p = { state: v.getUint8(1), mode: v.getUint8(2), el: v.getUint16(3, true), steps: v.getUint16(5, true),
+      cad: v.getUint16(7, true), inten: v.getUint16(9, true) / 1000, maxa: v.getUint16(11, true) / 100,
+      spr: v.getUint16(13, true), bat: v.getUint8(15), full: v.byteLength > 16 ? v.getUint8(16) & 1 : 0 };
+    if (p.state === 1 && live.state !== 1) { liveDist = 0; lastSteps = p.steps; gps = [];
+      liveBlk = { start: Math.floor(Date.now() / 1000) - p.el, mode: p.mode, blocks: new Map(), parts: new Map() };
+      if (p.mode === 1) startGps(); keepAwake(true); }
+    if (p.state !== 1 && live.state === 1) { stopGps(); keepAwake(false); saveGpsTrack(); saveLive(); }
+    if (p.state === 1) { liveDist += Math.max(0, p.steps - lastSteps) * strideLen(p.inten) * calib; lastSteps = p.steps; }
+    if (p.mode !== mode && p.state !== 1) { mode = p.mode; localStorage.setItem('mode', mode); }
+    live = p;
+    render();
+  } else if (k === 'R') onLiveBlk(v);
+  else if (sync) onSyncPkt(k, v);
+}
+
+/* ================== bruto ao vivo (corrida) ================== */
+function onLiveBlk(v) {
+  if (!liveBlk) return;
+  const idx = v.getUint16(1, true), part = v.getUint8(3), last = v.getUint8(4);
+  const data = new Uint8Array(v.buffer.slice(v.byteOffset + 5, v.byteOffset + v.byteLength));
+  let ps = liveBlk.parts.get(idx);
+  if (!ps) { ps = []; liveBlk.parts.set(idx, ps); }
+  ps[part] = data;
+  if (last) {
+    const n = part + 1; let ok = true, len = 0;
+    for (let i = 0; i < n; i++) { if (!ps[i]) { ok = false; break; } len += ps[i].length; }
+    if (ok && len === BLK_B) {
+      const b = new Uint8Array(BLK_B); let o = 0;
+      for (let i = 0; i < n; i++) { b.set(ps[i], o); o += ps[i].length; }
+      liveBlk.blocks.set(idx, b);
+    }
+    liveBlk.parts.delete(idx);
+  }
+}
+function findTrack(a) {
+  const tracks = JSON.parse(localStorage.getItem('gpsTracks') || '[]');
+  return tracks.find(t => t.length && t[t.length - 1].t > a.start && t[0].t < a.start + a.dur + 60);
+}
+function applyGps(a, track) {
+  const f = attachGps(a, track);
+  if (f != null) setCalib(calib * 0.6 + f * 0.4);
+}
+async function saveLive() {
+  const L = liveBlk; liveBlk = null;
+  if (!L || L.mode !== 1 || L.blocks.size < 10) return;
+  const raw = buildRaw(1, L.start, L.blocks);
+  const a = analyze(raw, calib); if (!a) return;
+  a.live = true;
+  const tr = findTrack(a);
+  if (tr) applyGps(a, tr);
+  await Store.put({ id: 'live-' + L.start, name: 'ao vivo', raw, a, ts: L.start, src: 'ao vivo', rev: 1, synced: false });
+  refreshList(); Cloud.kick();
+}
+
+/* ================== GPS (modo corrida) ================== */
+function startGps() {
+  if (!navigator.geolocation || gpsWatch !== null) return;
+  gpsWatch = navigator.geolocation.watchPosition(p => {
+    gps.push({ t: p.timestamp / 1000, lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy });
+  }, () => {}, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+}
+function stopGps() { if (gpsWatch !== null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; } }
+function saveGpsTrack() {
+  if (!gps.length) return;
+  const tracks = JSON.parse(localStorage.getItem('gpsTracks') || '[]');
+  tracks.push(gps); while (tracks.length > 10) tracks.shift();
+  localStorage.setItem('gpsTracks', JSON.stringify(tracks));
+}
+async function keepAwake(on) {
+  try { if (on && 'wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); else if (wakeLock) { wakeLock.release(); wakeLock = null; } } catch (_) {}
+}
+
+/* ================== tela ao vivo ================== */
+function render() {
+  const connected = BLE.connected, rec = live.state === 1;
+  const m = rec ? live.mode : mode;
+  document.body.className = (rec ? 'rec ' : '') + 'm' + m;
+  document.querySelectorAll('.modes button').forEach(b => b.classList.toggle('sel', +b.dataset.m === mode));
+  $('bat').textContent = connected && live.bat !== 255 ? '🔋 ' + live.bat + '%' : '';
+  $('ico').innerHTML = !connected ? ICON.bt : rec ? ICON.stop : ICON.play;
+  $('hint').textContent = !connected ? 'Toque pra conectar no Stick' : rec ? 'Segure pra parar' : 'Toque pra começar a gravar';
+  $('t1').textContent = fmtT(rec ? live.el : 0);
+
+  if (m === 1) { // corrida
+    const g = gpsStats(gps);
+    $('t2').textContent = rec ? fmtPace(g.dist > 50 ? live.el / (g.dist / 1000) : NaN) : "-'--\"";
+    $('l2').textContent = 'Pace médio';
+    $('t3').textContent = km(rec ? g.dist : 0);
+    $('l3').textContent = 'quilômetros';
+    let cur = NaN;
+    if (g.pts.length > 2) {
+      const last = g.pts[g.pts.length - 1];
+      let j = g.pts.length - 1; while (j > 0 && last.t - g.pts[j].t < 15) j--;
+      const dd = g.cum[g.cum.length - 1] - g.cum[j], dt = last.t - g.pts[j].t;
+      if (dd > 10 && dt > 0) cur = dt / (dd / 1000);
+    }
+    $('cword').style.display = rec ? 'none' : '';
+    $('cnum').style.display = rec ? '' : 'none';
+    $('cnum').textContent = fmtPace(cur);
+    $('clbl').textContent = rec ? 'Pace atual' : '';
+    $('csub').textContent = rec ? live.cad + ' passos/min' + (live.full ? ' · memória do Stick cheia, salvando só no celular' : '') : (connected ? 'Corrida' : '');
+  } else { // futebol
+    $('t2').textContent = rec ? live.spr : 0;
+    $('l2').textContent = 'Piques';
+    $('t3').textContent = rec ? live.cad : 0;
+    $('l3').textContent = 'Passos/min';
+    $('cnum').style.display = 'none';
+    $('cword').style.display = '';
+    const z = ZONES[zoneOf(live.inten)];
+    $('cword').textContent = rec ? z.n : (connected ? 'Pronto' : 'Rastreador');
+    $('clbl').textContent = rec ? 'Intensidade ' + live.inten.toFixed(2) + 'g' : '';
+    $('csub').textContent = rec ? km(liveDist) + ' km estimados' : (connected ? 'Futebol' : '');
+  }
+}
+
+/* botão principal: toque conecta/começa, segurar para parar */
+(() => {
+  const btn = $('main'), ring = btn.querySelector('.ring circle');
+  let timer = null, t0 = 0, raf = null;
+  const reset = () => { clearTimeout(timer); cancelAnimationFrame(raf); timer = null; ring.style.strokeDashoffset = 452; };
+  btn.addEventListener('pointerdown', () => {
+    if (live.state !== 1) return;
+    t0 = performance.now();
+    const step = () => { const p = Math.min(1, (performance.now() - t0) / 1200); ring.style.strokeDashoffset = 452 * (1 - p); if (p < 1) raf = requestAnimationFrame(step); };
+    raf = requestAnimationFrame(step);
+    timer = setTimeout(() => { reset(); send('P'); if (navigator.vibrate) navigator.vibrate(80); }, 1200);
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(e => btn.addEventListener(e, () => { if (timer) reset(); }));
+  btn.addEventListener('click', () => {
+    if (!BLE.connected) connect();
+    else if (live.state !== 1) send('R');
+  });
+})();
+
+document.querySelectorAll('.modes button').forEach(b => b.addEventListener('click', () => {
+  mode = +b.dataset.m; localStorage.setItem('mode', mode); send('M' + mode); render();
+}));
+
+/* ================== sincronização com o Stick ================== */
+function syncMsg(t) { $('syncMsg').textContent = t; }
+function syncBar(p) { $('syncBar').style.display = p == null ? 'none' : 'block'; $('syncBar').firstChild.style.width = (p || 0) * 100 + '%'; }
+
+$('syncBtn').addEventListener('click', async () => {
+  if (!BLE.connected) { await connect(); if (!BLE.connected) return; }
+  if (live.state === 1) { syncMsg('Pare a gravação antes de sincronizar.'); return; }
+  sync = { phase: 'list', files: [], queue: [], cur: null };
+  syncMsg('Procurando gravações no Stick…'); syncBar(0);
+  send('L');
+});
+
+function onSyncPkt(k, v) {
+  if (k === 'F') {
+    const size = v.getUint32(1, true), name = dec.decode(new Uint8Array(v.buffer, v.byteOffset + 5, v.byteLength - 5));
+    sync.files.push({ name, size });
+  } else if (k === 'E') {
+    const free = v.getUint32(1, true);
+    sync.queue = sync.files.filter(f => f.name.endsWith('.r4') && f.size > 12);
+    const old = sync.files.length - sync.queue.length;
+    if (!sync.queue.length) { syncMsg('Nada novo pra sincronizar.' + (old ? ' (' + old + ' arquivo(s) de teste antigos ignorados)' : '') + ' Livre: ' + free + ' KB'); syncBar(null); sync = null; return; }
+    nextFile();
+  } else if (k === 'B') {
+    const off = v.getUint32(1, true), n = v.byteLength - 5;
+    const c = sync.cur; if (!c) return;
+    if (off === c.got) { c.buf.set(new Uint8Array(v.buffer, v.byteOffset + 5, n), off); c.got += n; }
+    const done = sync.doneBytes + c.got, tot = sync.totalBytes;
+    syncBar(done / tot);
+    syncMsg('Recebendo ' + c.name + ' · ' + Math.round(c.got / 1024) + '/' + Math.round(c.size / 1024) + ' KB');
+  } else if (k === 'Z') {
+    const c = sync.cur; if (!c) return;
+    if (c.got < c.size) { if (++c.retries > 5) { syncMsg('Falha ao receber ' + c.name + '. Tente de novo.'); sync = null; return; } send('G' + c.name + ',' + c.got); return; }
+    finishFile(c).catch(e => { syncMsg('Erro ao salvar ' + c.name + ' — mantido no Stick. (' + (e.message || e) + ')'); syncBar(null); sync = null; });
+  } else if (k === 'K') {
+    sync.doneBytes += sync.cur.size; sync.cur = null; nextFile();
+  } else if (k === 'N') {
+    syncMsg('O Stick não achou o arquivo.'); sync.cur = null; nextFile();
+  }
+}
+function nextFile() {
+  if (sync.totalBytes == null) { sync.totalBytes = sync.queue.reduce((a, f) => a + f.size, 0); sync.doneBytes = 0; }
+  const f = sync.queue.shift();
+  if (!f) { syncMsg('Tudo sincronizado ✓'); syncBar(null); sync = null; refreshList(); Cloud.kick(); return; }
+  sync.cur = { ...f, buf: new Uint8Array(f.size), got: 0, retries: 0 };
+  send('G' + f.name + ',0');
+}
+async function finishFile(c) {
+  syncMsg('Processando ' + c.name + '…');
+  let raw = c.buf.buffer;
+  const st0 = new DataView(raw).getUint32(8, true);
+  // junta com o que chegou ao vivo (corrida longa que encheu a memória)
+  const lives = (await Store.all()).filter(x => String(x.id).startsWith('live-') && x.raw && Math.abs(x.a.start - st0) < 90);
+  if (lives.length) raw = mergeRaw([raw, ...lives.map(L => L.raw)]);
+  const a = analyze(raw, calib);
+  if (!a) { syncMsg('Arquivo ' + c.name + ' vazio ou inválido — mantido no Stick.'); sync.cur = null; nextFile(); return; }
+  // anexa GPS gravado no celular, se o horário bater
+  if (a.mode === 1 && a.start) { const tr = findTrack(a); if (tr) applyGps(a, tr); }
+  const ts = a.start || (Date.now() / 1000 | 0);
+  await Store.put({ id: ts + '-' + c.name, name: c.name, raw, a, ts, src: lives.length ? 'stick+ao vivo' : 'stick', rev: 1, synced: false });
+  for (const L of lives) { await Store.del(L.id); Cloud.queueDelete(L); }   // a versão "ao vivo" some daqui e da nuvem
+  send('D' + c.name); // só apaga do Stick depois de salvo no IndexedDB
+}
+
+/* ================== conta / nuvem ================== */
+let acctStep = 'email', acctEmail = localStorage.getItem('acctEmail') || '', acctMsg = '';
+function renderAcct(s) {
+  const box = $('acct');
+  if (!s.enabled) { box.style.display = 'none'; return; }
+  box.style.display = '';
+  if (s.user) {
+    const st = s.busy ? 'sincronizando…' : s.error ? 'sem conexão com a nuvem — tento de novo depois' : s.pending ? s.pending + ' pendente(s) pra nuvem' : 'tudo salvo na nuvem ✓';
+    box.innerHTML = '<div class="acct-row"><span>☁︎ ' + esc(s.user.email || '') + '</span><button class="link" id="outBtn">Sair</button></div>' +
+      '<div class="msg">' + esc(st) + '</div>';
+    $('outBtn').onclick = async () => { if (confirm('Sair da conta? As atividades continuam salvas neste celular.')) { await Cloud.signOut(); acctStep = 'email'; } };
+    return;
+  }
+  if (acctStep === 'email') {
+    box.innerHTML = '<div class="lbl" style="margin:0 0 8px">Entre pra guardar tudo na nuvem</div>' +
+      '<div class="acct-row"><input id="emailIn" type="email" inputmode="email" autocomplete="email" placeholder="seu e-mail" value="' + esc(acctEmail) + '">' +
+      '<button class="btn small" id="codeBtn">Enviar código</button></div><div class="msg">' + esc(acctMsg) + '</div>';
+    $('codeBtn').onclick = async () => {
+      const email = $('emailIn').value.trim();
+      if (!/^\S+@\S+\.\S+$/.test(email)) { acctMsg = 'E-mail inválido.'; renderAcct(Cloud.state); return; }
+      acctEmail = email; localStorage.setItem('acctEmail', email);
+      acctMsg = 'Enviando…'; renderAcct(Cloud.state);
+      try { await Cloud.sendCode(email); acctStep = 'code'; acctMsg = 'Mandamos um código de 6 dígitos pra ' + email + '.'; }
+      catch (e) { acctMsg = 'Não deu pra enviar: ' + (e.message || e); }
+      renderAcct(Cloud.state);
+    };
+  } else {
+    box.innerHTML = '<div class="acct-row"><input id="codeIn" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="código do e-mail">' +
+      '<button class="btn small" id="okBtn">Entrar</button></div>' +
+      '<div class="msg">' + esc(acctMsg) + ' <button class="link" id="backBtn">trocar e-mail</button></div>';
+    $('backBtn').onclick = () => { acctStep = 'email'; acctMsg = ''; renderAcct(Cloud.state); };
+    $('okBtn').onclick = async () => {
+      const code = $('codeIn').value.replace(/\D/g, '');
+      if (code.length < 6) { acctMsg = 'O código tem 6 dígitos.'; renderAcct(Cloud.state); return; }
+      acctMsg = 'Conferindo…'; renderAcct(Cloud.state);
+      try { await Cloud.verifyCode(acctEmail, code); acctMsg = ''; acctStep = 'email'; }
+      catch (e) { acctMsg = 'Código não aceito: ' + (e.message || e); renderAcct(Cloud.state); }
+    };
+  }
+}
+
+/* ================== histórico + detalhe ================== */
+async function refreshList() {
+  const all = (await Store.all()).filter(s => s.a).sort((x, y) => Store.ts(y) - Store.ts(x));
+  const logged = !!Cloud.user;
+  $('list').innerHTML = all.length ? '' : '<div class="empty">Nenhuma atividade salva ainda.</div>';
+  all.forEach(s => {
+    const a = s.a, d = a.start ? new Date(a.start * 1000) : null;
+    const cl = !s.raw ? ' · ☁︎ só na nuvem' : logged ? (s.synced ? ' · ☁︎' : ' · ↑') : '';
+    const el = document.createElement('div'); el.className = 'sess';
+    el.innerHTML = '<div class="t"><span class="tag" style="background:' + (a.mode ? 'var(--run)' : 'var(--fut)') + '"></span>' + (a.mode ? 'Corrida' : 'Futebol') + '</div>' +
+      '<div class="k">' + km(a.dist) + '<span style="font-size:13px;color:var(--dim)"> km</span></div>' +
+      '<div class="d">' + (d ? d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' }) + ' · ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + ' · ' : '') + fmtT(a.dur) + cl + '</div>';
+    el.onclick = () => { showDetail(s); $('pager').scrollTo({ left: $('pager').clientWidth * 2, behavior: 'smooth' }); };
+    $('list').appendChild(el);
+  });
+  const cur = $('det').dataset.id && all.find(s => s.id === $('det').dataset.id);
+  if (cur) { if ($('det').dataset.sig !== sigOf(cur)) showDetail(cur); }   // só redesenha se mudou
+  else if (all.length) showDetail(all[0]);
+  else { $('det').dataset.id = ''; $('det').innerHTML = '<div class="empty">Nenhuma atividade ainda.<br>Grave um treino ou jogo e sincronize o Stick.</div>'; }
+}
+
+const sigOf = s => [s.id, s.rev || 0, s.cloudAt || '', s.raw ? 1 : 0].join('|');
+function showDetail(s) {
+  const a = s.a, d = a.start ? new Date(a.start * 1000) : null;
+  $('det').dataset.id = s.id; $('det').dataset.sig = sigOf(s);
+  const z = a.zones || [0, 0, 0, 0, 0], tot = z.reduce((x, y) => x + y, 0) || 1;
+  const run = a.mode === 1;
+  let h = '<h2>' + (run ? 'Corrida' : 'Futebol') + '</h2>' +
+    '<div class="lbl" style="margin-top:-12px;margin-bottom:22px">' + (d ? d.toLocaleString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'sem data') + '</div>' +
+    '<div class="hero"><div class="num">' + km(a.dist) + '</div><div class="lbl">' + (run && a.gps ? 'Quilômetros (GPS)' : 'Quilômetros (estimado)') + '</div></div><div class="grid">';
+  const cell = (n, l) => { h += '<div><div class="num">' + n + '</div><div class="lbl">' + l + '</div></div>'; };
+  cell(fmtT(a.dur), 'Duração');
+  if (run) { cell(a.gps ? fmtPace(a.gps.pace) : fmtPace(a.dur / (a.dist / 1000)), 'Pace médio'); cell(a.cad, 'Passos/min'); cell(a.dist && a.strides ? (a.dist / a.strides).toFixed(2) + ' m' : '–', 'Passada'); }
+  else { cell(a.sprints, 'Piques'); cell(a.vmax.toFixed(1), 'Vel. máx. (km/h)'); cell(a.cad, 'Passos/min'); }
+  cell(a.steps.toLocaleString('pt-BR'), 'Passos');
+  cell(a.load.toFixed(0), 'Carga');
+  if (!run) { cell(a.dirs, 'Mudanças de direção'); cell(a.sprLong + ' s', 'Pique mais longo');
+    cell(a.recAvg ? Math.round(a.recAvg) + ' s' : '–', 'Recuperação média'); cell(a.jumps, 'Saltos');
+    cell(a.kicks, 'Chutes / impactos'); cell(a.maxa.toFixed(1) + 'g', 'Maior impacto'); }
+  h += '</div>';
+  if (run && a.gps && a.gps.splits && a.gps.splits.length) {
+    const mx = Math.max(...a.gps.splits);
+    h += '<div class="sec">Parciais</div><div class="splits">';
+    a.gps.splits.forEach((s, i) => { h += '<span>' + (i + 1) + ' km</span><div class="b" style="width:' + (s / mx * 100) + '%"></div><span>' + fmtPace(s) + '</span>'; });
+    h += '</div>';
+  }
+  h += '<div class="sec">Intensidade ao longo do tempo</div><canvas id="ch"></canvas>';
+  h += '<div class="sec">Zonas</div><div class="zones">' + z.map((v, i) => '<div style="flex:' + v + ';background:' + ZONES[i].c + '"></div>').join('') + '</div><div class="zlist">';
+  z.forEach((v, i) => { h += '<span><span class="tag" style="background:' + ZONES[i].c + '"></span>' + ZONES[i].n + '</span><span>' + fmtT(v) + ' · ' + Math.round(v / tot * 100) + '%</span>'; });
+  h += '</div>';
+  if (!run) {
+    const f = a.fatigue;
+    h += '<div class="sec">1º tempo × 2º tempo</div><div class="grid"><div><div class="num">' + a.sp1 + ' → ' + a.sp2 + '</div><div class="lbl">Piques</div></div>' +
+      '<div><div class="num">' + (f >= 0 ? '+' : '') + f.toFixed(0) + '%</div><div class="lbl">Intensidade</div></div></div>';
+  }
+  h += '<div class="note">Distância, velocidade e zonas são estimadas pelo sensor no tornozelo. Cada corrida com GPS calibra a passada' + (calib !== 1 ? ' (fator atual: ' + calib.toFixed(2) + ')' : '') + '.' +
+    ' Origem: ' + esc(Store.src(s)) + (s.raw ? '' : ' · bruto só na nuvem') + '.</div>';
+  h += '<button class="btn ghost del" id="reBtn">Reprocessar do bruto</button><div class="msg" id="reMsg"></div>';
+  h += '<button class="btn ghost del" id="delBtn">Excluir atividade</button>';
+  $('det').innerHTML = h;
+  drawSeries($('ch'), a.series || []);
+  $('reBtn').onclick = () => reprocess(s);
+  $('delBtn').onclick = async () => {
+    if (!confirm('Excluir esta atividade?' + (Cloud.user ? ' Ela some também da nuvem.' : ''))) return;
+    await Store.del(s.id); Cloud.queueDelete(s);
+    $('det').dataset.id = ''; refreshList();
+  };
+}
+
+/* roda analyze() de novo a partir do bruto (baixa da nuvem se precisar) */
+async function reprocess(s) {
+  const msg = t => { if ($('reMsg')) $('reMsg').textContent = t; };
+  try {
+    let raw = s.raw;
+    if (!raw) { msg('Baixando o bruto da nuvem…'); raw = await Cloud.fetchRaw(s); }
+    msg('Reprocessando…');
+    const a = analyze(raw, calib);
+    if (!a) { msg('Bruto inválido — nada mudou.'); return; }
+    keepGps(a, s.a);
+    if (s.a.live) a.live = true;
+    const cur = (await Store.get(s.id)) || s;
+    const r = { ...cur, raw, a, ts: Store.ts(cur), src: Store.src(cur), rev: (cur.rev || 0) + 1, synced: false };
+    await Store.put(r);
+    await refreshList();
+    showDetail(r); msg('Reprocessado ✓');
+    Cloud.kick();
+  } catch (e) { msg('Não deu: ' + (e.message || e)); }
+}
+
+function drawSeries(c, ser) {
+  if (!ser.length) return;
+  const dpr = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr);
+  const bins = Math.min(90, ser.length), per = ser.length / bins, bw = w / bins;
+  for (let i = 0; i < bins; i++) {
+    const sl = ser.slice(Math.floor(i * per), Math.floor((i + 1) * per));
+    const m = sl.reduce((a, b) => a + b, 0) / (sl.length || 1);
+    const bh = Math.max(2, Math.min(1, m / 1.4) * (h - 4));
+    g.fillStyle = ZONES[zoneOf(m)].c;
+    g.beginPath(); g.roundRect ? g.roundRect(i * bw + 1, h - bh, Math.max(1, bw - 2), bh, 2) : g.rect(i * bw + 1, h - bh, Math.max(1, bw - 2), bh); g.fill();
+  }
+}
+
+/* ================== paginação ================== */
+const pager = $('pager'), dots = document.querySelectorAll('.dots span');
+pager.addEventListener('scroll', () => { const i = Math.round(pager.scrollLeft / pager.clientWidth); dots.forEach((d, j) => d.classList.toggle('on', i === j)); });
+addEventListener('load', () => { pager.scrollLeft = pager.clientWidth; });
+setInterval(() => { if (live.state === 1 && live.mode === 1) render(); }, 1000);
+
+Cloud.init({
+  onData: () => refreshList(),
+  calib: { get: () => calib, set: v => { setCalib(v, true); } },
+});
+let lastUid;
+Cloud.subscribe(s => {
+  const uid = s.user ? s.user.id : null;
+  // deslogado: não redesenha à toa (apagaria o que está sendo digitado)
+  if (s.user || uid !== lastUid) renderAcct(s);
+  if (uid !== lastUid) { lastUid = uid; refreshList(); }
+});
+render(); refreshList();

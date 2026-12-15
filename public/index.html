@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#111">
+<title>Rastreador</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="m0">
+<div class="pager" id="pager">
+
+  <!-- HISTÓRICO -->
+  <section class="page" id="hist">
+    <h2>Atividades</h2>
+    <div class="acct" id="acct" style="display:none"></div>
+    <div class="sync">
+      <button class="btn" id="syncBtn">Sincronizar o Stick</button>
+      <div class="bar" id="syncBar"><div></div></div>
+      <div class="msg" id="syncMsg"></div>
+    </div>
+    <div id="list"></div>
+  </section>
+
+  <!-- AO VIVO -->
+  <section class="page" id="live">
+    <div class="bat" id="bat"></div>
+    <div class="conn" id="conn"><i></i><span>desconectado</span></div>
+
+    <div class="top3">
+      <div><div class="num" id="t1">0:00</div><div class="lbl">Duração</div></div>
+      <div><div class="num" id="t2">0</div><div class="lbl" id="l2">Piques</div></div>
+      <div><div class="num" id="t3">0</div><div class="lbl" id="l3">Passos/min</div></div>
+    </div>
+
+    <div class="center">
+      <div class="big-word" id="cword">Pronto</div>
+      <div class="num" id="cnum" style="display:none">-'--"</div>
+      <div class="lbl" id="clbl"></div>
+      <div class="sub" id="csub"></div>
+    </div>
+
+    <div class="modes" id="modes">
+      <button class="m0 sel" data-m="0">⚽ Futebol</button>
+      <button class="m1" data-m="1">🏃 Corrida</button>
+    </div>
+    <div class="hint" id="hint">Toque pra conectar no Stick</div>
+    <div class="actions">
+      <button class="round" id="main">
+        <svg class="ring" viewBox="0 0 160 160"><circle cx="80" cy="80" r="72"/></svg>
+        <svg class="ico" id="ico" viewBox="0 0 24 24" fill="currentColor"></svg>
+      </button>
+    </div>
+  </section>
+
+  <!-- DETALHE -->
+  <section class="page" id="detail">
+    <div id="det"><div class="empty">Nenhuma atividade ainda.<br>Grave um treino ou jogo e sincronize o Stick.</div></div>
+  </section>
+</div>
+<div class="dots"><span></span><span class="on"></span><span></span></div>
+
+<script src="config.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="analysis.js"></script>
+<script src="store.js"></script>
+<script src="ble.js"></script>
+<script src="cloud.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
