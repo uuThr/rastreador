@@ -42,6 +42,10 @@ def save_mode():
 class BLEUart:
   def __init__(self, name):
     self.ble = bluetooth.BLE()
+    self.name = name
+    self.cmds = []
+    self.setup()
+  def setup(self):
     self.ble.active(True)
     try:
       self.ble.config(mtu=247)
@@ -51,10 +55,26 @@ class BLEUart:
     ((self.tx, self.rx),) = self.ble.gatts_register_services(((UART_UUID, ((TX_UUID, 0x0012), (RX_UUID, 0x000C))),))
     self.ble.gatts_set_buffer(self.rx, 100, True)
     self.conns = set()
-    self.cmds = []
     self.mtu = 23
-    self.name = name
+    self.adv_t = time.ticks_ms()
+    self.adv_fail = 0
     self.adv()
+  def reset(self):
+    # pilha do Bluetooth travada: desliga, liga e registra o serviço de novo
+    try:
+      self.ble.active(False)
+      time.sleep_ms(200)
+      self.setup()
+    except Exception as e:
+      print('BLE reset erro', e)
+  def keep_adv(self):
+    # desconectado: volta a anunciar a cada 5 s (o anúncio dentro do irq às vezes falha e o Stick some da lista)
+    if self.conns or time.ticks_diff(time.ticks_ms(), self.adv_t) < 5000:
+      return
+    self.adv_t = time.ticks_ms()
+    self.adv()
+    if self.adv_fail >= 3:
+      self.reset()
   def irq(self, event, data):
     if event == 1:
       self.conns.add(data[0])
@@ -71,8 +91,9 @@ class BLEUart:
     try:
       n = self.name.encode()
       self.ble.gap_advertise(200000, adv_data=bytes([2, 1, 6, len(n) + 1, 9]) + n)
+      self.adv_fail = 0
     except Exception:
-      pass
+      self.adv_fail += 1
   def on(self):
     return len(self.conns) > 0
   def payload(self):
@@ -528,6 +549,8 @@ def record():
       s_max = 0.0
       s_n = 0
       handle_cmds(True)
+      if bt:
+        bt.keep_adv()
       if peek_until and time.ticks_diff(now, peek_until) >= 0:
         peek_until = 0
         set_bri(0)
@@ -608,6 +631,8 @@ while True:
   if time.ticks_diff(now, last_hb) >= 1000:
     last_hb = now
     status(0)
+    if bt:
+      bt.keep_adv()
     charging()
     if scr[0] and not salvo_until and press is None and time.ticks_diff(now, scr[1]) > SCR_OFF:
       scr[0] = False
