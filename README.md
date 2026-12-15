@@ -11,7 +11,7 @@ public/            site estático (sem build, sem framework)
   analysis.js      analyze() e utilitários do .r4 — puro, roda no navegador e no Node
   store.js         IndexedDB local (offline-first)
   ble.js           Web Bluetooth (Nordic UART)
-  cloud.js         Supabase: login por código, envio/baixa, fila offline
+  cloud.js         Supabase: login por e-mail e senha, envio/baixa, fila offline
   app.js           tela, protocolo com o Stick, histórico
 server.js          Express: serve public/, /config.js e /vendor/supabase.js
 supabase/migrations/  tabelas, RLS e bucket
@@ -43,14 +43,9 @@ npm test
 1. Crie o projeto.
 2. Rode a migration `supabase/migrations/20261215000000_init.sql` (SQL Editor → colar → Run, ou `supabase db push` com a CLI).
    Ela cria `sessions`, `profile`, o bucket privado `raw` e as políticas RLS (cada um só vê o que é seu).
-3. **Login por código (OTP), não link:** em *Authentication → Emails → Magic Link*, troque o modelo pra mandar o código,
-   por exemplo:
-   ```html
-   <h2>Seu código do Rastreador</h2>
-   <p style="font-size:28px;font-weight:bold;letter-spacing:4px">{{ .Token }}</p>
-   ```
-   Sem `{{ .Token }}` o Supabase manda só o link, que abriria no Safari e não no Bluefy.
-   Confira em *Authentication → Providers → Email* que o tamanho do código (*Email OTP Length*) está em **6**.
+3. **Login por e-mail e senha.** Em *Authentication → Sign In / Providers → Email*, desligue **Confirm email**
+   pra não precisar abrir link nenhum: a conta é criada e já entra direto no Bluefy.
+   (Se deixar ligado, o Supabase manda um link de confirmação uma vez; depois de clicar, é só tocar em *Entrar*.)
 4. Em *Project Settings → API*, copie a **Project URL** e a chave **anon / publishable**.
    **Nunca** use a `service_role` no site.
 
@@ -65,6 +60,7 @@ Depois que estiver no ar, dá pra desligar o GitHub Pages.
 
 ## Como os dados fluem
 
+- **Login.** E-mail e senha, uma vez por aparelho: a sessão fica salva no Bluefy.
 - **Offline-first.** Tudo é gravado primeiro no IndexedDB do celular (`rastreador` / store `s`). O Stick só recebe
   `D<nome>` (apagar) depois que o arquivo está salvo no IndexedDB.
 - **Nuvem.** Logado, cada atividade nova sobe: o bruto vai pro bucket `raw` (`{user_id}/{início unix}-{arquivo}.r4`)

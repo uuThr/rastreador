@@ -1,4 +1,4 @@
-/* Nuvem (Supabase): login por código de 6 dígitos no e-mail e cópia de tudo que está no IndexedDB.
+/* Nuvem (Supabase): login por e-mail e senha e cópia de tudo que está no IndexedDB.
  * Ordem de cada sincronização: apagamentos pendentes → envio do que é novo → baixa o que só existe na nuvem.
  * Sem configuração (ex.: GitHub Pages) ou sem internet, o site continua 100% local. */
 const Cloud = (() => {
@@ -167,14 +167,19 @@ const Cloud = (() => {
     return running;
   }
 
-  /* ---------- login por código ---------- */
-  async function sendCode(email) {
-    const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
+  /* ---------- login por e-mail e senha ---------- */
+  async function signIn(email, password) {
+    const { error } = await sb.auth.signInWithPassword({ email, password });
     if (error) throw error;
   }
-  async function verifyCode(email, code) {
-    const { error } = await sb.auth.verifyOtp({ email, token: code, type: 'email' });
+  /* devolve true se já entrou; false se o Supabase pediu confirmação por e-mail */
+  async function signUp(email, password) {
+    const { data, error } = await sb.auth.signUp({ email, password });
     if (error) throw error;
+    if (data && data.user && Array.isArray(data.user.identities) && !data.user.identities.length) {
+      throw new Error('User already registered');
+    }
+    return !!(data && data.session);
   }
   async function signOut() { await sb.auth.signOut(); }
 
@@ -202,7 +207,7 @@ const Cloud = (() => {
   }
 
   return {
-    enabled, init, kick, queueDelete, sendCode, verifyCode, signOut, fetchRaw,
+    enabled, init, kick, queueDelete, signIn, signUp, signOut, fetchRaw,
     get user() { return user; }, get state() { return { enabled, user, ...st }; },
     subscribe(f) { subs.push(f); f({ enabled, user, ...st }); },
     refreshCount: () => countPending().then(emit),
