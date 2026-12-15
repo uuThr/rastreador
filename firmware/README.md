@@ -4,6 +4,16 @@
 
 ## Como mandar pro Stick
 
+### Jeito mais fácil: Custom Edit (Python)
+
+1. No UIFlow 2.0, abra a aba **Python** e ligue **Custom Edit**.
+2. Apague **tudo** que estiver no editor e cole o arquivo inteiro `main.py` (já tem os imports, o `setup()` e o tratamento de erro).
+3. Toque em **Run** primeiro; se a tela acender, grave com **Run Always** (download).
+
+Se der erro, o `print_error_msg` do UIFlow mostra a mensagem na tela do Stick e no console.
+
+### Pelo bloco "Execute mpy code"
+
 1. Abra o UIFlow 2.0 (web IDE), entre na sua conta e conecte o StickS3.
 2. No bloco de **imports**, deixe `import time` e `import os`.
 3. No **Setup**, depois de `M5.begin()`, ponha um bloco **Execute mpy code** e cole o conteúdo inteiro de `rastreador.py`.
