@@ -254,7 +254,16 @@ async function finishFile(c) {
 }
 
 /* ================== conta / nuvem ================== */
-let acctStep = 'email', acctEmail = localStorage.getItem('acctEmail') || '', acctMsg = '';
+let acctEmail = localStorage.getItem('acctEmail') || '', acctMsg = '';
+const authErr = e => {
+  const m = (e && e.message) || String(e);
+  if (/invalid login credentials/i.test(m)) return 'E-mail ou senha errados.';
+  if (/email not confirmed/i.test(m)) return 'Falta confirmar o e-mail: abra o link que o Supabase mandou e depois toque em Entrar.';
+  if (/already registered|already been registered/i.test(m)) return 'Esse e-mail já tem conta — toque em Entrar.';
+  if (/password should be at least/i.test(m)) return 'A senha precisa ter pelo menos 6 caracteres.';
+  if (/failed to fetch|network/i.test(m)) return 'Sem internet agora. Tente de novo.';
+  return m;
+};
 function renderAcct(s) {
   const box = $('acct');
   if (!s.enabled) { box.style.display = 'none'; return; }
@@ -263,35 +272,29 @@ function renderAcct(s) {
     const st = s.busy ? 'sincronizando…' : s.error ? 'sem conexão com a nuvem — tento de novo depois' : s.pending ? s.pending + ' pendente(s) pra nuvem' : 'tudo salvo na nuvem ✓';
     box.innerHTML = '<div class="acct-row"><span>☁︎ ' + esc(s.user.email || '') + '</span><button class="link" id="outBtn">Sair</button></div>' +
       '<div class="msg">' + esc(st) + '</div>';
-    $('outBtn').onclick = async () => { if (confirm('Sair da conta? As atividades continuam salvas neste celular.')) { await Cloud.signOut(); acctStep = 'email'; } };
+    $('outBtn').onclick = async () => { if (confirm('Sair da conta? As atividades continuam salvas neste celular.')) await Cloud.signOut(); };
     return;
   }
-  if (acctStep === 'email') {
-    box.innerHTML = '<div class="lbl" style="margin:0 0 8px">Entre pra guardar tudo na nuvem</div>' +
-      '<div class="acct-row"><input id="emailIn" type="email" inputmode="email" autocomplete="email" placeholder="seu e-mail" value="' + esc(acctEmail) + '">' +
-      '<button class="btn small" id="codeBtn">Enviar código</button></div><div class="msg">' + esc(acctMsg) + '</div>';
-    $('codeBtn').onclick = async () => {
-      const email = $('emailIn').value.trim();
-      if (!/^\S+@\S+\.\S+$/.test(email)) { acctMsg = 'E-mail inválido.'; renderAcct(Cloud.state); return; }
-      acctEmail = email; localStorage.setItem('acctEmail', email);
-      acctMsg = 'Enviando…'; renderAcct(Cloud.state);
-      try { await Cloud.sendCode(email); acctStep = 'code'; acctMsg = 'Mandamos um código de 6 dígitos pra ' + email + '.'; }
-      catch (e) { acctMsg = 'Não deu pra enviar: ' + (e.message || e); }
-      renderAcct(Cloud.state);
-    };
-  } else {
-    box.innerHTML = '<div class="acct-row"><input id="codeIn" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="código do e-mail">' +
-      '<button class="btn small" id="okBtn">Entrar</button></div>' +
-      '<div class="msg">' + esc(acctMsg) + ' <button class="link" id="backBtn">trocar e-mail</button></div>';
-    $('backBtn').onclick = () => { acctStep = 'email'; acctMsg = ''; renderAcct(Cloud.state); };
-    $('okBtn').onclick = async () => {
-      const code = $('codeIn').value.replace(/\D/g, '');
-      if (code.length < 6) { acctMsg = 'O código tem 6 dígitos.'; renderAcct(Cloud.state); return; }
-      acctMsg = 'Conferindo…'; renderAcct(Cloud.state);
-      try { await Cloud.verifyCode(acctEmail, code); acctMsg = ''; acctStep = 'email'; }
-      catch (e) { acctMsg = 'Código não aceito: ' + (e.message || e); renderAcct(Cloud.state); }
-    };
-  }
+  box.innerHTML = '<div class="lbl" style="margin:0 0 8px">Entre pra guardar tudo na nuvem</div>' +
+    '<div class="acct-col"><input id="emailIn" type="email" inputmode="email" autocomplete="username" autocapitalize="off" placeholder="seu e-mail" value="' + esc(acctEmail) + '">' +
+    '<input id="passIn" type="password" autocomplete="current-password" placeholder="senha (mín. 6)"></div>' +
+    '<div class="acct-row" style="margin-top:8px"><button class="btn small" id="inBtn" style="flex:1">Entrar</button>' +
+    '<button class="btn small ghost" id="upBtn" style="flex:1">Criar conta</button></div>' +
+    '<div class="msg">' + esc(acctMsg) + '</div>';
+  const say = t => { acctMsg = t; const m = box.querySelector('.msg'); if (m) m.textContent = t; };
+  const go = async (fn, busy) => {
+    const email = $('emailIn').value.trim(), pass = $('passIn').value;
+    if (!/^\S+@\S+\.\S+$/.test(email)) return say('E-mail inválido.');
+    if (pass.length < 6) return say('A senha precisa ter pelo menos 6 caracteres.');
+    acctEmail = email; localStorage.setItem('acctEmail', email);
+    say(busy);
+    try { say((await fn(email, pass)) || ''); }
+    catch (e) { say(authErr(e)); }
+  };
+  $('inBtn').onclick = () => go(Cloud.signIn, 'Entrando…');
+  $('upBtn').onclick = () => go(async (e, p) => (await Cloud.signUp(e, p)) ? '' :
+    'Conta criada. Confirme pelo link que chegou no e-mail e depois toque em Entrar.', 'Criando conta…');
+  $('passIn').addEventListener('keydown', ev => { if (ev.key === 'Enter') $('inBtn').click(); });
 }
 
 /* ================== histórico + detalhe ================== */
