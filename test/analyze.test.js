@@ -52,7 +52,7 @@ test('corrida: conta passadas, distância e calibração', () => {
   assert.ok(a.cad > 150 && a.cad < 190, 'cadência ' + a.cad);
   const a2 = A.analyze(buf, 1.5);
   assert.ok(Math.abs(a2.dist - a.dist * 1.5) < 1e-6);
-  assert.ok(Math.abs(a2.vmax - a.vmax * 1.5) < 1e-6);
+  assert.ok(Math.abs(a2.vmax - a.vmax * 1.5) < 0.1);
 });
 
 test('piques, saltos e chutes', () => {
@@ -70,6 +70,8 @@ test('piques, saltos e chutes', () => {
   assert.equal(a.jumps, 1);
   assert.equal(a.kicks, 1);
   assert.equal(a.sp1, 2); assert.equal(a.sp2, 0);
+  assert.deepEqual(a.sprList.map(s => [s.t, s.dur]), [[10, 5], [25, 3]]);
+  assert.equal(a.ver, A.VER);
   assert.equal(a.zones[4], a.zones.reduce((x, y) => x + y) - a.zones.slice(0, 4).reduce((x, y) => x + y));
 });
 
@@ -101,4 +103,74 @@ test('GPS: anexa trajeto, parciais e devolve fator de calibração', () => {
   const re = A.keepGps(A.analyze(makeR4({ seconds: 600, mode: 1, fn: running })), a);
   assert.equal(re.dist, a.gps.dist);
   assert.equal(A.attachGps({ distRaw: 0 }, track.slice(0, 10)), null);
+});
+
+/* corrida em ritmo normal com balanços isolados no meio (um passe e um chute) */
+const withTouches = t => {
+  const base = running(t);
+  const cyc = Math.floor(t / STRIDE), ph = (t % STRIDE) / STRIDE;
+  const amp = cyc === 30 ? 1000 : cyc === 60 ? 1700 : 0;          // passe no ciclo 30, chute no 60
+  if (amp && ph < 0.5) {
+    base[4] = amp * Math.sin(Math.PI * ph / 0.5);
+    if (ph > 0.2 && ph < 0.3) base[0] = cyc === 60 ? 9 : 4;          // impacto na bola
+  }
+  return base;
+};
+
+test('futebol: passes e chutes são balanços isolados com impacto', () => {
+  const a = A.analyze(makeR4({ seconds: 60, fn: withTouches }));
+  assert.equal(a.passes, 1, 'passes ' + a.passes);
+  assert.equal(a.shots, 1, 'chutes ' + a.shots);
+  assert.deepEqual(a.touches.map(x => x[1]), [0, 1]);
+});
+
+test('arrancada não vira passe: passadas fortes seguidas', () => {
+  const fn = t => {
+    if (t < 20) return running(t);
+    const P = 0.45, ph = (t % P) / P;                                  // pique: passadas fortes e rápidas
+    return [4 * Math.sin(2 * Math.PI * t / (P / 2)), 0, 1, 0, ph < 0.5 ? 900 * Math.sin(Math.PI * ph / 0.5) : 0, 0];
+  };
+  const a = A.analyze(makeR4({ seconds: 30, fn }));
+  assert.ok(a.passes + a.shots <= 1, 'toques falsos: ' + (a.passes + a.shots));
+});
+
+test('piques: metros e velocidade de cada um; descanso e tempos', () => {
+  // futebol: 20 s parado, 6 s de pique rápido, 20 s parado
+  const fn = t => {
+    if (t >= 20 && t < 26) { const P = 0.45, ph = (t % P) / P; return [4 * Math.sin(2 * Math.PI * t / (P / 2)), 0, 1, 0, ph < 0.5 ? 900 * Math.sin(Math.PI * ph / 0.5) : 0, 0]; }
+    return still();
+  };
+  const a = A.analyze(makeR4({ seconds: 46, fn }));
+  assert.equal(a.sprints, 1);
+  const s0 = a.sprList[0];
+  assert.ok(s0.t >= 19 && s0.t <= 21 && s0.dur >= 5 && s0.dur <= 7, JSON.stringify(s0));
+  const L = 0.5 + 0.0035 * 900;   // 3,65 m por passada, uma a cada 0,45 s → ~8 m/s
+  assert.ok(s0.dist > 30 && s0.dist < 55, 'metros ' + s0.dist);
+  assert.ok(s0.vmax > 6 && s0.vmax < 10, 'vmax ' + s0.vmax);
+  assert.ok(Math.abs(s0.vavg - s0.dist / s0.dur) < 0.01);
+  assert.ok(a.restS >= 38, 'descanso ' + a.restS);
+  assert.ok(a.vmax > 20, 'km/h máx ' + a.vmax);
+  assert.ok(a.hsDist > 20, 'alta velocidade ' + a.hsDist);
+  assert.ok(L > 0);
+});
+
+test('corrida: pique pela velocidade e GPS refinando a velocidade', () => {
+  // corrida a ~2,7 m/s com um trecho de 10 s bem mais rápido
+  const fn = t => {
+    if (t >= 60 && t < 70) { const P = 0.45, ph = (t % P) / P; return [1.6 * Math.sin(2 * Math.PI * t / (P / 2)), 0, 1, 0, ph < 0.5 ? 900 * Math.sin(Math.PI * ph / 0.5) : 0, 0]; }
+    return running(t);
+  };
+  const a = A.analyze(makeR4({ seconds: 120, mode: 1, start: 1765800000, fn }));
+  assert.equal(a.sprints, 1, JSON.stringify(a.sprList));
+  assert.ok(a.sprList[0].t >= 59 && a.sprList[0].t <= 61);
+  assert.ok(a.moveS >= 115, 'em movimento ' + a.moveS);
+  // GPS: 3 m/s constantes, um ponto por segundo
+  const track = []; for (let i = 0; i <= 120; i++) track.push({ t: 1765800000 + i, lat: -23.55 + 3 * i / 111195, lon: -46.63, acc: 5 });
+  A.attachGps(a, track);
+  assert.equal(a.speedSrc, 'gps');
+  assert.ok(Math.abs(a.speed[60] - 3) < 0.05, 'gps v ' + a.speed[60]);
+  assert.equal(a.sprints, 0);                      // pelo GPS o ritmo foi constante
+  assert.ok(Math.abs(a.vavg - 3 * 3.6) < 0.5, 'km/h médio ' + a.vavg);
+  const g = A.gpsSpeed({ start: 0, dur: 5, gps: { pts: [[0, 0, 0], [0, 0, 1]] } });
+  assert.equal(g, null);
 });

@@ -4,6 +4,12 @@
 (function (root) {
   'use strict';
   const BLK_N = 45, BLK_B = 4 + 45 * 9, HDR = 12;
+  const VER = 2;                       // versão da análise: registros antigos são reprocessados
+  // toque na bola (tornozelo): balanço ≥ 700 °/s, ≥ 1,5× as passadas recentes e impacto ≥ 3 g
+  const TOUCH_GYRO = 700, TOUCH_REL = 1.5, TOUCH_G = 3;
+  const SHOT_GYRO = 1300, SHOT_G = 8;  // acima disso é chute; abaixo, passe
+  const SPRINT_RUN_MIN = 4.17, SPRINT_RUN_REL = 1.2;   // pique na corrida: ≥ 15 km/h e ≥ 1,2× o ritmo normal
+  const HSR = 4.17;                    // alta velocidade: ≥ 15 km/h
   const ZONES = [
     { n: 'Parado',     max: 0.12, c: '#5b616b' },
     { n: 'Caminhando', max: 0.30, c: '#7aa2ff' },
@@ -85,8 +91,8 @@
     const sec = Array.from({ length: dur }, () => ({ si: 0, sn: 0, amax: 0, strides: 0, dist: 0 }));
     let gx = 0, gy = 0, gz = 1;               // gravidade (passa-baixa)
     let load = 0, maxa = 0, strides = 0, distRaw = 0;
-    let lastPk = -1, pk = 0, pkT = 0, above = false; const pkHist = [];  // passadas pelo giro da canela
-    let ff = 0, jumps = 0, jRef = -9, kicks = 0, kRef = -9;
+    let lastPk = -1, pk = 0, pkT = 0, pkMag = 0, above = false; const pkHist = [];  // passadas pelo giro da canela
+    let ff = 0, jumps = 0, jRef = -9; const swings = [];   // todo balanço da perna: [t, pico °/s, maior |a|]
     const yawBuf = []; let dirs = 0, dRef = -9;
     for (let i = 0; i < n; i++) {
       const ax = A[i * 3], ay = A[i * 3 + 1], az = A[i * 3 + 2];
@@ -96,13 +102,15 @@
       s.si += Math.abs(mag - 1); s.sn++; if (mag > s.amax) s.amax = mag; if (mag > maxa) maxa = mag;
       if (i) load += Math.hypot(ax - A[i * 3 - 3], ay - A[i * 3 - 2], az - A[i * 3 - 1]);
       gx = gx * 0.98 + ax * 0.02; gy = gy * 0.98 + ay * 0.02; gz = gz * 0.98 + az * 0.02;
-      // passada: pico do giro > 150 °/s, ≥ 0,38 s entre picos, pico ≥ 55% da mediana recente
-      if (wm > 150) { if (!above) { above = true; pk = 0; } if (wm > pk) { pk = wm; pkT = t; } }
+      // passada: pico do giro > 150 °/s, ≥ 0,38 s entre picos, pico ≥ 55% da mediana dos últimos 4 s
+      if (wm > 150) { if (!above) { above = true; pk = 0; pkMag = 0; } if (wm > pk) { pk = wm; pkT = t; } if (mag > pkMag) pkMag = mag; }
       else if (above) {
         above = false;
-        const ref = pkHist.length ? pkHist.slice().sort((x, y) => x - y)[pkHist.length >> 1] : 0;
+        while (pkHist.length && pkT - pkHist[0][0] > 4) pkHist.shift();   // referência: só os últimos 4 s
+        const ref = median(pkHist.map(h => h[1]));
+        swings.push([pkT, pk, pkMag]);
         if (pkT - lastPk > 0.38 && pk > 0.55 * ref) {
-          pkHist.push(pk); if (pkHist.length > 7) pkHist.shift();
+          pkHist.push([pkT, pk]); if (pkHist.length > 7) pkHist.shift();
           lastPk = pkT; strides++;
           const L = Math.max(0.8, Math.min(4.5, 0.5 + 0.0035 * pk));
           distRaw += L; const sp = sec[Math.min(dur - 1, Math.floor(pkT))]; sp.strides++; sp.dist += L;
@@ -110,37 +118,134 @@
       }
       // salto: queda livre (|a|<0,4 g) por 170 ms ou mais
       if (mag < 0.4) ff++; else { if (ff >= 8 && t - jRef > 0.5) { jumps++; jRef = t; } ff = 0; }
-      // chute/impacto forte
-      if (mag > 6 && wm > 800 && t - kRef > 0.5) { kicks++; kRef = t; }
       // giro em torno da vertical (mudança de direção)
       const gn = Math.hypot(gx, gy, gz) || 1, yr = (wx * gx + wy * gy + wz * gz) / gn;
       yawBuf.push(yr * (i ? T[i] - T[i - 1] : 0.022)); if (yawBuf.length > 23) yawBuf.shift();
       if (t - dRef > 1) { const y = yawBuf.reduce((x, z) => x + z, 0); if (Math.abs(y) > 60 && s.sn && s.si / s.sn > 0.3) { dirs++; dRef = t; } }
     }
+    // toque na bola: balanço bem mais forte que os anteriores, com impacto, e isolado
+    // (as passadas seguintes não continuam fortes — senão é só uma arrancada)
+    let shots = 0, passes = 0, tRef = -9; const touchList = [];
+    for (let k = 0; k < swings.length; k++) {
+      const [t, p, m] = swings[k];
+      const ref = median(swings.slice(Math.max(0, k - 7), k).map(w => w[1]));
+      if (p < TOUCH_GYRO || (ref && p < TOUCH_REL * ref) || m < TOUCH_G || t - tRef <= 0.5) continue;
+      let isolated = true;
+      for (let q = k + 1; q < swings.length && swings[q][0] - t <= 1.5; q++) if (swings[q][1] >= 0.7 * p) { isolated = false; break; }
+      if (!isolated) continue;
+      const shot = p >= SHOT_GYRO || m >= SHOT_G;
+      if (shot) shots++; else passes++;
+      tRef = t; touchList.push([Math.round(t), shot ? 1 : 0]);
+    }
     sec.forEach(s => s.am = s.sn ? s.si / s.sn : 0);
     const zt = ZONES.map(() => 0);
     sec.forEach(s => zt[zoneOf(s.am)]++);
-    const v = sec.map(s => s.dist * calib);
-    let vmax = 0; for (let i = 2; i < v.length; i++) vmax = Math.max(vmax, (v[i] + v[i - 1] + v[i - 2]) / 3);
-    const spr = []; let run = 0;
-    sec.forEach((s, i) => { if (s.am >= 1.0) run++; else { if (run >= 2) spr.push({ end: i, len: run }); run = 0; } });
-    if (run >= 2) spr.push({ end: sec.length, len: run });
-    const gaps = []; for (let i = 1; i < spr.length; i++) gaps.push((spr[i].end - spr[i].len) - spr[i - 1].end);
     const half = Math.floor(sec.length / 2);
     const avg = arr => arr.length ? arr.reduce((x, s) => x + s.am, 0) / arr.length : 0;
     const i1 = avg(sec.slice(0, half)), i2 = avg(sec.slice(half));
-    const sp1 = spr.filter(s => s.end <= half).length, sp2 = spr.length - sp1;
     const mov = sec.filter(s => s.am >= 0.3);
-    return {
-      mode, start, dur, samples: n, hz: n / dur, steps: strides * 2, strides, dist: distRaw * calib, distRaw,
-      vmax: vmax * 3.6, maxa, load: load / 100,
+    const a = {
+      ver: VER, mode, start, dur, samples: n, hz: n / dur, steps: strides * 2, strides, dist: distRaw * calib, distRaw,
+      maxa, load: load / 100,
       cad: mov.length ? Math.round(mov.reduce((x, s) => x + s.strides, 0) * 2 / (mov.length / 60)) : 0,
-      zones: zt, sprints: spr.length, sprLong: spr.reduce((x, s) => Math.max(x, s.len), 0),
-      sprAvg: spr.length ? spr.reduce((x, s) => x + s.len, 0) / spr.length : 0,
-      recAvg: gaps.length ? gaps.reduce((x, y) => x + y, 0) / gaps.length : 0,
-      dirs, jumps, kicks, fatigue: i1 ? (i2 - i1) / i1 * 100 : 0, sp1, sp2,
+      zones: zt, dirs, jumps, shots, passes, kicks: shots, touches: touchList,
+      fatigue: i1 ? (i2 - i1) / i1 * 100 : 0,
       series: sec.map(s => +s.am.toFixed(2)),
+      speed: smooth3(sec.map(s => s.dist * calib)).map(v => +v.toFixed(2)),   // m/s por segundo (passadas)
     };
+    return derive(a);
+  }
+
+  const smooth3 = v => v.map((x, i) => {
+    let s = 0, k = 0;
+    for (let j = i - 1; j <= i + 1; j++) if (j >= 0 && j < v.length) { s += v[j]; k++; }
+    return s / k;
+  });
+  const median = arr => { if (!arr.length) return 0; const b = arr.slice().sort((x, y) => x - y); return b[b.length >> 1]; };
+
+  /* trechos [início, fim) em que cond(i) vale por pelo menos minLen segundos */
+  function segments(n, cond, minLen) {
+    const out = []; let s0 = -1;
+    for (let i = 0; i <= n; i++) {
+      if (i < n && cond(i)) { if (s0 < 0) s0 = i; }
+      else if (s0 >= 0) { if (i - s0 >= minLen) out.push([s0, i]); s0 = -1; }
+    }
+    return out;
+  }
+
+  /* tudo que sai das séries por segundo (intensidade e velocidade). Roda de novo quando chega o GPS. */
+  function derive(a) {
+    const ser = a.series || [], spd = a.speed || [], n = Math.min(ser.length, spd.length) || ser.length;
+    const sp = i => spd[i] || 0;
+    // piques: futebol pela intensidade (≥ 1,0 g por ≥ 2 s); corrida pela velocidade (bem acima do ritmo normal por ≥ 3 s)
+    let segs;
+    if (a.mode === 1) {
+      const thr = Math.max(SPRINT_RUN_MIN, SPRINT_RUN_REL * median(spd.filter(v => v > 1.5)));
+      segs = segments(n, i => sp(i) >= thr, 3);
+      a.sprThr = +thr.toFixed(2);
+    } else segs = segments(ser.length, i => ser[i] >= 1.0, 2);
+    const list = segs.map(([s0, e]) => {
+      let d = 0, vm = 0; for (let i = s0; i < e; i++) { d += sp(i); vm = Math.max(vm, sp(i)); }
+      return { t: s0, dur: e - s0, dist: +d.toFixed(1), vavg: +(d / (e - s0)).toFixed(2), vmax: +vm.toFixed(2) };
+    });
+    a.sprList = list;
+    a.sprints = list.length;
+    a.sprLong = list.reduce((x, s) => Math.max(x, s.dur), 0);
+    a.sprAvg = list.length ? list.reduce((x, s) => x + s.dur, 0) / list.length : 0;
+    a.sprDist = list.reduce((x, s) => x + s.dist, 0);
+    const gaps = []; for (let i = 1; i < list.length; i++) gaps.push(list[i].t - (list[i - 1].t + list[i - 1].dur));
+    a.recAvg = gaps.length ? gaps.reduce((x, y) => x + y, 0) / gaps.length : 0;
+    const half = Math.floor((a.dur || n) / 2);
+    a.sp1 = list.filter(s => s.t + s.dur <= half).length; a.sp2 = list.length - a.sp1;
+    // tempos
+    a.restS = ser.filter(v => v < ZONES[0].max).length;                          // parado
+    a.walkS = ser.filter(v => v >= ZONES[0].max && v < ZONES[1].max).length;     // caminhando
+    a.moveS = spd.filter(v => v >= 1.0).length || ser.filter(v => v >= ZONES[1].max).length;
+    // velocidades
+    a.vmax = Math.max(0, ...spd) * 3.6;
+    const dSum = spd.reduce((x, v) => x + v, 0);
+    a.vavg = a.dur ? (a.dist || dSum) / a.dur * 3.6 : 0;
+    a.vmove = a.moveS ? (a.dist || dSum) / a.moveS * 3.6 : 0;
+    a.hsDist = spd.reduce((x, v) => x + (v >= HSR ? v : 0), 0);                  // m acima de 15 km/h
+    a.mpm = a.dur ? (a.dist || dSum) / (a.dur / 60) : 0;                         // metros por minuto
+    // acelerações: ganho ≥ 2 m/s em até 2 s
+    let acc = 0, aRef = -9;
+    for (let i = 2; i < spd.length; i++) if (sp(i) - Math.min(sp(i - 1), sp(i - 2)) >= 2 && i - aRef > 3) { acc++; aRef = i; }
+    a.accels = acc;
+    return a;
+  }
+
+  /* velocidade por segundo vinda do GPS (m/s, janela de 5 s); null onde não há GPS */
+  function gpsSpeed(a) {
+    const p = a.gps && a.gps.pts; if (!p || p.length < 3) return null;
+    const t0 = a.start || p[0][2], c = [0];
+    for (let i = 1; i < p.length; i++) c.push(c[i - 1] + hav({ lat: p[i - 1][0], lon: p[i - 1][1] }, { lat: p[i][0], lon: p[i][1] }));
+    const tf = p[0][2], tl = p[p.length - 1][2];
+    let j = 0;
+    const cumAt = T => {
+      if (T <= tf) return 0; if (T >= tl) return c[c.length - 1];
+      while (j > 0 && p[j][2] > T) j--;
+      while (j < p.length - 2 && p[j + 1][2] < T) j++;
+      const dt = p[j + 1][2] - p[j][2];
+      return c[j] + (dt > 0 ? (c[j + 1] - c[j]) * (T - p[j][2]) / dt : 0);
+    };
+    const out = [];
+    for (let i = 0; i < a.dur; i++) {
+      const T = t0 + i;
+      if (T < tf || T > tl) { out.push(null); continue; }
+      const lo = Math.max(tf, T - 2), hi = Math.min(tl, T + 2);
+      out.push(hi > lo ? (cumAt(hi) - cumAt(lo)) / (hi - lo) : null);
+    }
+    return out;
+  }
+  /* troca a velocidade das passadas pela do GPS onde houver e recalcula o que depende dela */
+  function applyGpsSpeed(a) {
+    const g = gpsSpeed(a);
+    if (g && g.some(v => v != null)) {
+      a.speed = (a.speed || []).map((v, i) => g[i] != null ? +g[i].toFixed(2) : v);
+      a.speedSrc = 'gps';
+    }
+    return derive(a);
   }
 
   /* anexa o trajeto GPS (pontos {t, lat, lon, acc}) à análise.
@@ -165,6 +270,7 @@
       if (!(f > 0.5 && f < 2)) f = null;
     }
     a.dist = g.dist;
+    applyGpsSpeed(a);
     return f;
   }
 
@@ -174,10 +280,10 @@
     a.gps = oldA.gps;
     a.dist = oldA.gps.dist;
     if (oldA.calibFactor) a.calibFactor = oldA.calibFactor;
-    return a;
+    return applyGpsSpeed(a);
   }
 
-  const api = { BLK_N, BLK_B, HDR, ZONES, zoneOf, hav, gpsStats, buildRaw, mergeRaw, rawHeader, analyze, attachGps, keepGps };
+  const api = { VER, derive, gpsSpeed, applyGpsSpeed, BLK_N, BLK_B, HDR, ZONES, zoneOf, hav, gpsStats, buildRaw, mergeRaw, rawHeader, analyze, attachGps, keepGps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Analysis = api;
 })(typeof self !== 'undefined' ? self : this);
