@@ -12,11 +12,14 @@ const BLE = (() => {
   async function connect(h) {
     if (!navigator.bluetooth) throw new Error('Sem Bluetooth aqui. No iPhone, abra pelo Bluefy.');
     handlers = h;
-    dev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'rastreador' }], optionalServices: [NUS] });
+    // lista todos os aparelhos (não filtra pelo nome: o Stick pode estar com outro nome)
+    dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [NUS] });
     dev.removeEventListener('gattserverdisconnected', onDisc);
     dev.addEventListener('gattserverdisconnected', onDisc);
     const srv = await dev.gatt.connect();
-    const svc = await srv.getPrimaryService(NUS);
+    let svc;
+    try { svc = await srv.getPrimaryService(NUS); }
+    catch (e) { try { dev.gatt.disconnect(); } catch (_) {} throw new Error('esse aparelho não é o Stick do rastreador — escolha outro na lista.'); }
     const tx = await svc.getCharacteristic(TX);
     const rx = await svc.getCharacteristic(RX);
     tx.removeEventListener('characteristicvaluechanged', onValue);
