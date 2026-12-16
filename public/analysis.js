@@ -4,11 +4,11 @@
 (function (root) {
   'use strict';
   const BLK_N = 45, BLK_B = 4 + 45 * 9, HDR = 12;
-  const VER = 2;                       // versão da análise: registros antigos são reprocessados
+  const VER = 3;                       // versão da análise: registros antigos são reprocessados
   // toque na bola (tornozelo): balanço ≥ 700 °/s, ≥ 1,5× as passadas recentes e impacto ≥ 3 g
   const TOUCH_GYRO = 700, TOUCH_REL = 1.5, TOUCH_G = 3;
   const SHOT_GYRO = 1300, SHOT_G = 8;  // acima disso é chute; abaixo, passe
-  const SPRINT_RUN_MIN = 4.17, SPRINT_RUN_REL = 1.2;   // pique na corrida: ≥ 15 km/h e ≥ 1,2× o ritmo normal
+  const SPRINT_V = 5.0, SPRINT_MIN_S = 2;   // pique (futebol e corrida): ≥ 18 km/h por ≥ 2 s
   const HSR = 4.17;                    // alta velocidade: ≥ 15 km/h
   const ZONES = [
     { n: 'Parado',     max: 0.12, c: '#5b616b' },
@@ -128,7 +128,7 @@
     let shots = 0, passes = 0, tRef = -9; const touchList = [];
     for (let k = 0; k < swings.length; k++) {
       const [t, p, m] = swings[k];
-      const ref = median(swings.slice(Math.max(0, k - 7), k).map(w => w[1]));
+      const ref = median(swings.slice(Math.max(0, k - 7), k).filter(w => t - w[0] <= 4).map(w => w[1]));   // só os últimos 4 s
       if (p < TOUCH_GYRO || (ref && p < TOUCH_REL * ref) || m < TOUCH_G || t - tRef <= 0.5) continue;
       let isolated = true;
       for (let q = k + 1; q < swings.length && swings[q][0] - t <= 1.5; q++) if (swings[q][1] >= 0.7 * p) { isolated = false; break; }
@@ -177,13 +177,8 @@
   function derive(a) {
     const ser = a.series || [], spd = a.speed || [], n = Math.min(ser.length, spd.length) || ser.length;
     const sp = i => spd[i] || 0;
-    // piques: futebol pela intensidade (≥ 1,0 g por ≥ 2 s); corrida pela velocidade (bem acima do ritmo normal por ≥ 3 s)
-    let segs;
-    if (a.mode === 1) {
-      const thr = Math.max(SPRINT_RUN_MIN, SPRINT_RUN_REL * median(spd.filter(v => v > 1.5)));
-      segs = segments(n, i => sp(i) >= thr, 3);
-      a.sprThr = +thr.toFixed(2);
-    } else segs = segments(ser.length, i => ser[i] >= 1.0, 2);
+    // piques: mesma regra nos dois modos, pela velocidade do sensor
+    const segs = segments(n, i => sp(i) >= SPRINT_V, SPRINT_MIN_S);
     const list = segs.map(([s0, e]) => {
       let d = 0, vm = 0; for (let i = s0; i < e; i++) { d += sp(i); vm = Math.max(vm, sp(i)); }
       return { t: s0, dur: e - s0, dist: +d.toFixed(1), vavg: +(d / (e - s0)).toFixed(2), vmax: +vm.toFixed(2) };
@@ -212,43 +207,15 @@
     let acc = 0, aRef = -9;
     for (let i = 2; i < spd.length; i++) if (sp(i) - Math.min(sp(i - 1), sp(i - 2)) >= 2 && i - aRef > 3) { acc++; aRef = i; }
     a.accels = acc;
+    // parciais por km, pela distância do sensor
+    const splits = []; let cum = 0, k = 1, last = 0;
+    for (let i = 0; i < spd.length; i++) { cum += sp(i); if (cum >= k * 1000) { splits.push(i + 1 - last); last = i + 1; k++; } }
+    a.splits = splits;
     return a;
   }
 
-  /* velocidade por segundo vinda do GPS (m/s, janela de 5 s); null onde não há GPS */
-  function gpsSpeed(a) {
-    const p = a.gps && a.gps.pts; if (!p || p.length < 3) return null;
-    const t0 = a.start || p[0][2], c = [0];
-    for (let i = 1; i < p.length; i++) c.push(c[i - 1] + hav({ lat: p[i - 1][0], lon: p[i - 1][1] }, { lat: p[i][0], lon: p[i][1] }));
-    const tf = p[0][2], tl = p[p.length - 1][2];
-    let j = 0;
-    const cumAt = T => {
-      if (T <= tf) return 0; if (T >= tl) return c[c.length - 1];
-      while (j > 0 && p[j][2] > T) j--;
-      while (j < p.length - 2 && p[j + 1][2] < T) j++;
-      const dt = p[j + 1][2] - p[j][2];
-      return c[j] + (dt > 0 ? (c[j + 1] - c[j]) * (T - p[j][2]) / dt : 0);
-    };
-    const out = [];
-    for (let i = 0; i < a.dur; i++) {
-      const T = t0 + i;
-      if (T < tf || T > tl) { out.push(null); continue; }
-      const lo = Math.max(tf, T - 2), hi = Math.min(tl, T + 2);
-      out.push(hi > lo ? (cumAt(hi) - cumAt(lo)) / (hi - lo) : null);
-    }
-    return out;
-  }
-  /* troca a velocidade das passadas pela do GPS onde houver e recalcula o que depende dela */
-  function applyGpsSpeed(a) {
-    const g = gpsSpeed(a);
-    if (g && g.some(v => v != null)) {
-      a.speed = (a.speed || []).map((v, i) => g[i] != null ? +g[i].toFixed(2) : v);
-      a.speedSrc = 'gps';
-    }
-    return derive(a);
-  }
-
-  /* anexa o trajeto GPS (pontos {t, lat, lon, acc}) à análise.
+  /* anexa o trajeto GPS (pontos {t, lat, lon, acc}) à análise, só como referência:
+   * distância e velocidade continuam vindo do sensor, pra comparar sempre a mesma coisa.
    * Devolve o fator GPS/estimativa da passada (ou null) — quem chama decide se recalibra. */
   function attachGps(a, track) {
     const g = gpsStats(track);
@@ -269,8 +236,6 @@
       a.calibFactor = f;
       if (!(f > 0.5 && f < 2)) f = null;
     }
-    a.dist = g.dist;
-    applyGpsSpeed(a);
     return f;
   }
 
@@ -278,12 +243,11 @@
   function keepGps(a, oldA) {
     if (!oldA || !oldA.gps) return a;
     a.gps = oldA.gps;
-    a.dist = oldA.gps.dist;
     if (oldA.calibFactor) a.calibFactor = oldA.calibFactor;
-    return applyGpsSpeed(a);
+    return a;
   }
 
-  const api = { VER, derive, gpsSpeed, applyGpsSpeed, BLK_N, BLK_B, HDR, ZONES, zoneOf, hav, gpsStats, buildRaw, mergeRaw, rawHeader, analyze, attachGps, keepGps };
+  const api = { VER, SPRINT_V, derive, BLK_N, BLK_B, HDR, ZONES, zoneOf, hav, gpsStats, buildRaw, mergeRaw, rawHeader, analyze, attachGps, keepGps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Analysis = api;
 })(typeof self !== 'undefined' ? self : this);
