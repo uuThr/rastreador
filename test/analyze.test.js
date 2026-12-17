@@ -62,7 +62,7 @@ test('piques pela velocidade, saltos e chutes', () => {
     if (t >= 10 && t < 16) return fast(t);                                              // pique de ~6 s
     if (t >= 25 && t < 29) return fast(t);                                              // pique de ~4 s
     if (t >= 40 && t < 40.3) return [0, 0, 0.1, 0, 0, 0];                               // queda livre 300 ms
-    if (t >= 45 && t < 45.03) return [10, 0, 0, 1000, 0, 0];                            // chute parado
+    if (t >= 45 && t < 45.05) return [10, 0, 0, 0, 1500, 0];                            // chute parado (balanço da perna)
     return still();
   };
   const a = A.analyze(makeR4({ seconds: 60, fn }));
@@ -176,4 +176,26 @@ test('parciais por km pela distância do sensor', () => {
   const a = A.analyze(makeR4({ seconds: 900, mode: 1, fn: running }));
   assert.equal(a.splits.length, Math.floor(a.dist / 1000));
   assert.ok(a.splits.every(x => Math.abs(x - 1000 / (a.dist / a.dur)) < 15), a.splits.join(','));
+});
+
+const { gait } = require('./gait.js');
+
+test('passadas: um por ciclo do pé, em qualquer posição do Stick (sem contagem dupla)', () => {
+  for (const [nome, o] of [['normal', {}], ['invertido', { axis: [0, -1, 0] }], ['inclinado', { axis: [1, 1, 0.3] }],
+                           ['rápido', { T: 0.6, swing: 800 }], ['lento', { T: 0.9, swing: 350 }]]) {
+    const T = o.T || 0.75, a = A.analyze(makeR4({ seconds: 120, mode: 1, fn: gait(o) }));
+    const esperado = Math.floor(120 / T);
+    assert.ok(Math.abs(a.strides - esperado) <= 2, nome + ': ' + a.strides + ' passadas, esperado ' + esperado);
+    assert.ok(Math.abs(a.cad - 120 / T) <= 6, nome + ': cadência ' + a.cad);
+  }
+});
+
+test('zonas por velocidade (faixas STATSports) e pace médio = duração ÷ distância', () => {
+  const a = A.analyze(makeR4({ seconds: 120, mode: 1, fn: gait() }));
+  assert.equal(A.ZONES.map(z => z.max).join(','), '7,14,19.8,25,999');
+  assert.equal(a.zones.reduce((x, y) => x + y), a.dur);
+  const kmhMedio = a.vavg, zonaMaisComum = a.zones.indexOf(Math.max(...a.zones));
+  assert.equal(zonaMaisComum, A.zoneOf(kmhMedio), 'zona ' + zonaMaisComum + ' a ' + kmhMedio.toFixed(1) + ' km/h');
+  assert.ok(Math.abs(a.vavg - a.dist / a.dur * 3.6) < 1e-9);
+  assert.equal(a.zones[4], 0);   // trote não vira sprint
 });
