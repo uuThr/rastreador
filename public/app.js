@@ -1,5 +1,5 @@
 /* Rastreador — tela ao vivo, sincronização com o Stick, histórico e detalhe. */
-const { BLK_N, BLK_B, ZONES, zoneOf, gpsStats, buildRaw, mergeRaw, analyze, attachGps, keepGps } = Analysis;
+const { VER, BLK_N, BLK_B, ZONES, zoneOf, gpsStats, buildRaw, mergeRaw, analyze, attachGps, keepGps } = Analysis;
 const ICON = {
   bt:   '<path d="M12.5 2v7.6L8.7 5.8 7.3 7.2 12.1 12l-4.8 4.8 1.4 1.4 3.8-3.8V22h1l5.7-5.7-4.3-4.3 4.3-4.3L13.5 2h-1zm2 4.4 1.9 1.9-1.9 1.9V6.4zm0 7.4 1.9 1.9-1.9 1.9v-3.8z"/>',
   play: '<path d="M8 5v14l11-7z"/>',
@@ -12,7 +12,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 /* ================== estado ================== */
 let mode = +localStorage.getItem('mode') || 0;
 let live = { state: -1, el: 0, steps: 0, cad: 0, inten: 0, maxa: 0, spr: 0, bat: 255 };
-let liveDist = 0, lastSteps = 0;
+let liveDist = 0, lastSteps = 0, liveHist = [];   // liveHist: [s, metros] pra velocidade atual
 let gps = [], gpsWatch = null, wakeLock = null;
 let sync = null;          // estado da sincronização com o Stick
 let calib = +localStorage.getItem('calib') || 1.0;
@@ -29,6 +29,9 @@ const fmtT = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.
   return h ? h + ':' + String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0') : m + ':' + String(r).padStart(2, '0'); };
 const fmtPace = sPerKm => (!isFinite(sPerKm) || sPerKm <= 0 || sPerKm > 1800) ? "-'--\"" : Math.floor(sPerKm / 60) + "'" + String(Math.round(sPerKm % 60)).padStart(2, '0') + '"';
 const km = m => ((m || 0) / 1000).toFixed(2).replace('.', ',');
+const kmh = v => (isFinite(v) ? v : 0).toFixed(1).replace('.', ',');           // já em km/h
+const paceOf = kmhV => kmhV > 0.5 ? 3600 / kmhV : NaN;                        // s/km
+const mmss = s => Math.floor(s / 60) + ':' + String(Math.round(s % 60)).padStart(2, '0');
 const strideLen = a => (1.0 + 1.6 * Math.max(0, Math.min(1, (a - 0.12) / (1.2 - 0.12))));
 
 /* ================== Bluetooth ================== */
@@ -55,11 +58,12 @@ function onPkt(v) {
     const p = { state: v.getUint8(1), mode: v.getUint8(2), el: v.getUint16(3, true), steps: v.getUint16(5, true),
       cad: v.getUint16(7, true), inten: v.getUint16(9, true) / 1000, maxa: v.getUint16(11, true) / 100,
       spr: v.getUint16(13, true), bat: v.getUint8(15), full: v.byteLength > 16 ? v.getUint8(16) & 1 : 0 };
-    if (p.state === 1 && live.state !== 1) { liveDist = 0; lastSteps = p.steps; gps = [];
+    if (p.state === 1 && live.state !== 1) { liveDist = 0; lastSteps = p.steps; gps = []; liveHist = [];
       liveBlk = { start: Math.floor(Date.now() / 1000) - p.el, mode: p.mode, blocks: new Map(), parts: new Map() };
       if (p.mode === 1) startGps(); keepAwake(true); }
     if (p.state !== 1 && live.state === 1) { stopGps(); keepAwake(false); saveGpsTrack(); saveLive(); }
-    if (p.state === 1) { liveDist += Math.max(0, p.steps - lastSteps) * strideLen(p.inten) * calib; lastSteps = p.steps; }
+    if (p.state === 1) { liveDist += Math.max(0, p.steps - lastSteps) * strideLen(p.inten) * calib; lastSteps = p.steps;
+      liveHist.push([p.el, liveDist]); while (liveHist.length > 8) liveHist.shift(); }
     if (p.mode !== mode && p.state !== 1) { mode = p.mode; localStorage.setItem('mode', mode); }
     live = p;
     render();
@@ -90,18 +94,24 @@ function findTrack(a) {
   const tracks = JSON.parse(localStorage.getItem('gpsTracks') || '[]');
   return tracks.find(t => t.length && t[t.length - 1].t > a.start && t[0].t < a.start + a.dur + 60);
 }
-function applyGps(a, track) {
+/* GPS: guarda o trajeto como referência e calibra a passada; a atividade é refeita com a calibração nova */
+function applyGps(a, track, raw) {
   const f = attachGps(a, track);
-  if (f != null) setCalib(calib * 0.6 + f * 0.4);
+  if (f == null) return a;
+  setCalib(calib * 0.6 + f * 0.4);
+  const b = analyze(raw, calib);
+  if (!b) return a;
+  if (a.live) b.live = true;
+  return keepGps(b, a);
 }
 async function saveLive() {
   const L = liveBlk; liveBlk = null;
   if (!L || L.mode !== 1 || L.blocks.size < 10) return;
   const raw = buildRaw(1, L.start, L.blocks);
-  const a = analyze(raw, calib); if (!a) return;
+  let a = analyze(raw, calib); if (!a) return;
   a.live = true;
   const tr = findTrack(a);
-  if (tr) applyGps(a, tr);
+  if (tr) a = applyGps(a, tr, raw);
   await Store.put({ id: 'live-' + L.start, name: 'ao vivo', raw, a, ts: L.start, src: 'ao vivo', rev: 1, synced: false });
   refreshList(); Cloud.kick();
 }
@@ -137,33 +147,37 @@ function render() {
 
   if (m === 1) { // corrida
     const g = gpsStats(gps);
-    $('t2').textContent = rec ? fmtPace(g.dist > 50 ? live.el / (g.dist / 1000) : NaN) : "-'--\"";
+    const avgKmh = rec && g.dist > 50 && live.el ? g.dist / live.el * 3.6 : NaN;
+    $('t2').textContent = rec ? fmtPace(paceOf(avgKmh)) : "-'--\"";
     $('l2').textContent = 'Pace médio';
     $('t3').textContent = km(rec ? g.dist : 0);
     $('l3').textContent = 'quilômetros';
-    let cur = NaN;
+    let curKmh = NaN;
     if (g.pts.length > 2) {
       const last = g.pts[g.pts.length - 1];
       let j = g.pts.length - 1; while (j > 0 && last.t - g.pts[j].t < 15) j--;
       const dd = g.cum[g.cum.length - 1] - g.cum[j], dt = last.t - g.pts[j].t;
-      if (dd > 10 && dt > 0) cur = dt / (dd / 1000);
+      if (dd > 10 && dt > 0) curKmh = dd / dt * 3.6;
     }
     $('cword').style.display = rec ? 'none' : '';
     $('cnum').style.display = rec ? '' : 'none';
-    $('cnum').textContent = fmtPace(cur);
-    $('clbl').textContent = rec ? 'Pace atual' : '';
-    $('csub').textContent = rec ? live.cad + ' passos/min' + (live.full ? ' · memória do Stick cheia, salvando só no celular' : '') : (connected ? 'Corrida' : '');
+    $('cnum').textContent = fmtPace(paceOf(curKmh));
+    $('clbl').textContent = rec ? 'Pace atual · ' + (isFinite(curKmh) ? kmh(curKmh) : '–') + ' km/h' : '';
+    $('csub').textContent = rec ? 'média ' + (isFinite(avgKmh) ? kmh(avgKmh) : '–') + ' km/h · ' + live.cad + ' passos/min' +
+      (live.full ? ' · memória do Stick cheia, salvando só no celular' : '') : (connected ? 'Corrida' : '');
   } else { // futebol
     $('t2').textContent = rec ? live.spr : 0;
     $('l2').textContent = 'Piques';
-    $('t3').textContent = rec ? live.cad : 0;
-    $('l3').textContent = 'Passos/min';
+    $('t3').textContent = rec ? km(liveDist) : '0,00';
+    $('l3').textContent = 'km estimados';
     $('cnum').style.display = 'none';
     $('cword').style.display = '';
-    const z = ZONES[zoneOf(live.inten)];
+    let curKmh = 0;
+    if (liveHist.length > 1) { const a = liveHist[0], b = liveHist[liveHist.length - 1]; if (b[0] > a[0]) curKmh = (b[1] - a[1]) / (b[0] - a[0]) * 3.6; }
+    const z = ZONES[zoneOf(curKmh)];
     $('cword').textContent = rec ? z.n : (connected ? 'Pronto' : 'Rastreador');
-    $('clbl').textContent = rec ? 'Intensidade ' + live.inten.toFixed(2) + 'g' : '';
-    $('csub').textContent = rec ? km(liveDist) + ' km estimados' : (connected ? 'Futebol' : '');
+    $('clbl').textContent = rec ? kmh(curKmh) + ' km/h agora' : '';
+    $('csub').textContent = rec ? live.cad + ' passos/min · intensidade ' + live.inten.toFixed(2) + 'g' : (connected ? 'Futebol' : '');
   }
 }
 
@@ -243,10 +257,10 @@ async function finishFile(c) {
   // junta com o que chegou ao vivo (corrida longa que encheu a memória)
   const lives = (await Store.all()).filter(x => String(x.id).startsWith('live-') && x.raw && Math.abs(x.a.start - st0) < 90);
   if (lives.length) raw = mergeRaw([raw, ...lives.map(L => L.raw)]);
-  const a = analyze(raw, calib);
+  let a = analyze(raw, calib);
   if (!a) { syncMsg('Arquivo ' + c.name + ' vazio ou inválido — mantido no Stick.'); sync.cur = null; nextFile(); return; }
   // anexa GPS gravado no celular, se o horário bater
-  if (a.mode === 1 && a.start) { const tr = findTrack(a); if (tr) applyGps(a, tr); }
+  if (a.mode === 1 && a.start) { const tr = findTrack(a); if (tr) a = applyGps(a, tr, raw); }
   const ts = a.start || (Date.now() / 1000 | 0);
   await Store.put({ id: ts + '-' + c.name, name: c.name, raw, a, ts, src: lives.length ? 'stick+ao vivo' : 'stick', rev: 1, synced: false });
   for (const L of lives) { await Store.del(L.id); Cloud.queueDelete(L); }   // a versão "ao vivo" some daqui e da nuvem
@@ -318,47 +332,83 @@ async function refreshList() {
   else { $('det').dataset.id = ''; $('det').innerHTML = '<div class="empty">Nenhuma atividade ainda.<br>Grave um treino ou jogo e sincronize o Stick.</div>'; }
 }
 
-const sigOf = s => [s.id, s.rev || 0, s.cloudAt || '', s.raw ? 1 : 0].join('|');
+const sigOf = s => [s.id, s.rev || 0, s.cloudAt || '', s.raw ? 1 : 0, (s.a && s.a.ver) || 1].join('|');
+function sprintTable(a) {
+  const L = a.sprList || [];
+  if (!L.length) return '<div class="sec">Piques</div><div class="lbl" style="margin:0">Nenhum pique nesta atividade.</div>';
+  let h = '<div class="sec">Piques</div><div class="sprints"><span>#</span><span>início</span><span>tempo</span><span>metros</span><span>km/h méd.</span><span>km/h máx.</span>';
+  L.forEach((p, i) => { h += '<b>' + (i + 1) + '</b><span>' + mmss(p.t) + '</span><span>' + p.dur + ' s</span><span>' + Math.round(p.dist) + ' m</span><span>' +
+    kmh(p.vavg * 3.6) + '</span><span>' + kmh(p.vmax * 3.6) + '</span>'; });
+  return h + '</div>';
+}
 function showDetail(s) {
   const a = s.a, d = a.start ? new Date(a.start * 1000) : null;
   $('det').dataset.id = s.id; $('det').dataset.sig = sigOf(s);
   const z = a.zones || [0, 0, 0, 0, 0], tot = z.reduce((x, y) => x + y, 0) || 1;
-  const run = a.mode === 1;
+  const run = a.mode === 1, old = (a.ver || 1) < VER, v = x => x == null ? '–' : x;
   let h = '<h2>' + (run ? 'Corrida' : 'Futebol') + '</h2>' +
     '<div class="lbl" style="margin-top:-12px;margin-bottom:22px">' + (d ? d.toLocaleString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'sem data') + '</div>' +
-    '<div class="hero"><div class="num">' + km(a.dist) + '</div><div class="lbl">' + (run && a.gps ? 'Quilômetros (GPS)' : 'Quilômetros (estimado)') + '</div></div><div class="grid">';
+    (old ? '<div class="msg" style="margin:-10px 0 18px">Análise antiga — toque em “Reprocessar do bruto” pra ver as métricas novas.</div>' : '') +
+    '<div class="hero"><div class="num">' + km(a.dist) + '</div><div class="lbl">Quilômetros' +
+    (a.gps ? ' · GPS do celular: ' + km(a.gps.dist) + ' km' : '') + '</div></div><div class="grid">';
   const cell = (n, l) => { h += '<div><div class="num">' + n + '</div><div class="lbl">' + l + '</div></div>'; };
+  // mesmas medidas, do mesmo sensor, no futebol e na corrida
   cell(fmtT(a.dur), 'Duração');
-  if (run) { cell(a.gps ? fmtPace(a.gps.pace) : fmtPace(a.dur / (a.dist / 1000)), 'Pace médio'); cell(a.cad, 'Passos/min'); cell(a.dist && a.strides ? (a.dist / a.strides).toFixed(2) + ' m' : '–', 'Passada'); }
-  else { cell(a.sprints, 'Piques'); cell(a.vmax.toFixed(1), 'Vel. máx. (km/h)'); cell(a.cad, 'Passos/min'); }
+  cell(a.moveS != null ? fmtT(a.moveS) : '–', 'Em movimento');
+  cell(kmh(a.vavg), 'km/h médio');
+  cell(kmh(a.vmax), 'km/h máximo');
+  cell(fmtPace(a.dist > 0 ? a.dur / (a.dist / 1000) : NaN), 'Pace médio');           // duração ÷ distância
+  cell(fmtPace(paceOf(a.vmove)), 'Pace em movimento');
+  cell(v(a.sprints), 'Piques');
+  cell(a.sprDist != null ? Math.round(a.sprDist) + ' m' : '–', 'Metros em pique');
+  cell(a.sprLong ? a.sprLong + ' s' : '–', 'Pique mais longo');
+  cell(a.recAvg ? Math.round(a.recAvg) + ' s' : '–', 'Descanso entre piques');
+  cell(a.hsDist != null ? Math.round(a.hsDist) + ' m' : '–', 'Acima de 19,8 km/h');
+  cell(v(a.accels), 'Acelerações');
+  cell(a.restS != null ? fmtT(a.restS) : '–', 'Tempo parado');
+  cell(a.walkS != null ? fmtT(a.walkS) : '–', 'Caminhando');
+  cell(a.mpm != null ? Math.round(a.mpm) : '–', 'Metros por minuto');
+  cell(a.cad, 'Passos/min');
+  cell(a.dist && a.strides ? (a.dist / a.strides).toFixed(2).replace('.', ',') + ' m' : '–', 'Passada');
   cell(a.steps.toLocaleString('pt-BR'), 'Passos');
   cell(a.load.toFixed(0), 'Carga');
-  if (!run) { cell(a.dirs, 'Mudanças de direção'); cell(a.sprLong + ' s', 'Pique mais longo');
-    cell(a.recAvg ? Math.round(a.recAvg) + ' s' : '–', 'Recuperação média'); cell(a.jumps, 'Saltos');
-    cell(a.kicks, 'Chutes / impactos'); cell(a.maxa.toFixed(1) + 'g', 'Maior impacto'); }
+  cell(a.maxa.toFixed(1).replace('.', ',') + 'g', 'Maior impacto');
+  if (!run) {   // só faz sentido no futebol
+    cell(v(a.passes), 'Passes*');
+    cell(v(a.shots != null ? a.shots : a.kicks), 'Chutes*');
+    cell(a.dirs, 'Mudanças de direção');
+    cell(a.jumps, 'Saltos');
+  }
   h += '</div>';
-  if (run && a.gps && a.gps.splits && a.gps.splits.length) {
-    const mx = Math.max(...a.gps.splits);
-    h += '<div class="sec">Parciais</div><div class="splits">';
-    a.gps.splits.forEach((s, i) => { h += '<span>' + (i + 1) + ' km</span><div class="b" style="width:' + (s / mx * 100) + '%"></div><span>' + fmtPace(s) + '</span>'; });
+  if (a.splits && a.splits.length) {
+    const mx = Math.max(...a.splits);
+    h += '<div class="sec">Parciais por km</div><div class="splits">';
+    a.splits.forEach((s, i) => { h += '<span>' + (i + 1) + ' km</span><div class="b" style="width:' + (s / mx * 100) + '%"></div><span>' + fmtPace(s) + '</span>'; });
     h += '</div>';
   }
-  h += '<div class="sec">Intensidade ao longo do tempo</div><canvas id="ch"></canvas>';
-  h += '<div class="sec">Zonas</div><div class="zones">' + z.map((v, i) => '<div style="flex:' + v + ';background:' + ZONES[i].c + '"></div>').join('') + '</div><div class="zlist">';
-  z.forEach((v, i) => { h += '<span><span class="tag" style="background:' + ZONES[i].c + '"></span>' + ZONES[i].n + '</span><span>' + fmtT(v) + ' · ' + Math.round(v / tot * 100) + '%</span>'; });
+  h += sprintTable(a);
+  if (a.speed && a.speed.length) h += '<div class="sec">Velocidade ao longo do tempo</div><canvas id="chv"></canvas>';
+  h += '<div class="sec">Zonas de velocidade</div><div class="zones">' + z.map((v, i) => '<div style="flex:' + v + ';background:' + ZONES[i].c + '"></div>').join('') + '</div><div class="zlist">';
+  const zr = i => (i ? kmh(ZONES[i - 1].max).replace(',0', '') : '0') + (ZONES[i].max < 99 ? '–' + kmh(ZONES[i].max).replace(',0', '') : '+') + ' km/h';
+  z.forEach((v, i) => { h += '<span><span class="tag" style="background:' + ZONES[i].c + '"></span>' + ZONES[i].n + ' <span style="color:var(--dim);font-weight:600">' + zr(i) + '</span></span><span>' + fmtT(v) + ' · ' + Math.round(v / tot * 100) + '%</span>'; });
   h += '</div>';
-  if (!run) {
+  {
     const f = a.fatigue;
-    h += '<div class="sec">1º tempo × 2º tempo</div><div class="grid"><div><div class="num">' + a.sp1 + ' → ' + a.sp2 + '</div><div class="lbl">Piques</div></div>' +
-      '<div><div class="num">' + (f >= 0 ? '+' : '') + f.toFixed(0) + '%</div><div class="lbl">Intensidade</div></div></div>';
+    h += '<div class="sec">1ª metade × 2ª metade</div><div class="grid"><div><div class="num">' + a.sp1 + ' → ' + a.sp2 + '</div><div class="lbl">Piques</div></div>' +
+      '<div><div class="num">' + (Math.round(f) > 0 ? '+' : '') + (Math.round(f) || 0) + '%</div><div class="lbl">Intensidade</div></div></div>';
   }
-  h += '<div class="note">Distância, velocidade e zonas são estimadas pelo sensor no tornozelo. Cada corrida com GPS calibra a passada' + (calib !== 1 ? ' (fator atual: ' + calib.toFixed(2) + ')' : '') + '.' +
+  h += '<div class="note">Distância, velocidade e piques vêm sempre do sensor no tornozelo, igual no futebol e na corrida, pra dar pra comparar. ' +
+    'Pique: acima de ' + kmh(Analysis.SPRINT_V * 3.6) + ' km/h. Zonas pelas faixas de velocidade da STATSports. O GPS do celular (na corrida) fica como referência e calibra a passada' +
+    (calib !== 1 ? ' (fator atual: ' + calib.toFixed(2).replace('.', ',') + ')' : '') + '.' +
+    (run ? '' : ' *Passes e chutes são estimados pelo balanço da perna e pelo impacto — ainda precisam ser calibrados com jogos reais.') +
     ' Origem: ' + esc(Store.src(s)) + (s.raw ? '' : ' · bruto só na nuvem') + '.</div>';
   h += '<button class="btn ghost del" id="reBtn">Reprocessar do bruto</button><div class="msg" id="reMsg"></div>';
+  h += '<button class="btn ghost del" id="rawBtn">Baixar o bruto (.r4)</button>';
   h += '<button class="btn ghost del" id="delBtn">Excluir atividade</button>';
   $('det').innerHTML = h;
-  drawSeries($('ch'), a.series || []);
+  if ($('chv')) drawSeries($('chv'), (a.speed || []).map(x => x * 3.6), { max: Math.max(15, (a.vmax || 0) * 1.05) });
   $('reBtn').onclick = () => reprocess(s);
+  $('rawBtn').onclick = () => downloadRaw(s);
   $('delBtn').onclick = async () => {
     if (!confirm('Excluir esta atividade?' + (Cloud.user ? ' Ela some também da nuvem.' : ''))) return;
     await Store.del(s.id); Cloud.queueDelete(s);
@@ -366,9 +416,24 @@ function showDetail(s) {
   };
 }
 
-/* roda analyze() de novo a partir do bruto (baixa da nuvem se precisar) */
-async function reprocess(s) {
+/* salva/compartilha o arquivo bruto (pra conferir o algoritmo com gravações reais) */
+async function downloadRaw(s) {
   const msg = t => { if ($('reMsg')) $('reMsg').textContent = t; };
+  try {
+    const raw = s.raw || await Cloud.fetchRaw(s);
+    const d = new Date(Store.ts(s) * 1000), pad = x => String(x).padStart(2, '0');
+    const name = (s.a.mode ? 'corrida' : 'futebol') + '-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + '.r4';
+    const file = new File([raw], name, { type: 'application/octet-stream' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
+    const url = URL.createObjectURL(file), el = document.createElement('a');
+    el.href = url; el.download = name; document.body.appendChild(el); el.click(); el.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) { if (e && e.name !== 'AbortError') msg('Não deu pra baixar: ' + (e.message || e)); }
+}
+
+/* roda analyze() de novo a partir do bruto (baixa da nuvem se precisar) */
+async function reprocess(s, quiet) {
+  const msg = t => { if (!quiet && $('reMsg')) $('reMsg').textContent = t; };
   try {
     let raw = s.raw;
     if (!raw) { msg('Baixando o bruto da nuvem…'); raw = await Cloud.fetchRaw(s); }
@@ -380,14 +445,38 @@ async function reprocess(s) {
     const cur = (await Store.get(s.id)) || s;
     const r = { ...cur, raw, a, ts: Store.ts(cur), src: Store.src(cur), rev: (cur.rev || 0) + 1, synced: false };
     await Store.put(r);
+    if (quiet) return r;
     await refreshList();
     showDetail(r); msg('Reprocessado ✓');
     Cloud.kick();
   } catch (e) { msg('Não deu: ' + (e.message || e)); }
 }
 
-function drawSeries(c, ser) {
+/* atividades analisadas com a versão antiga e com bruto no celular: refaz sozinho, uma vez */
+let upgrading = false;
+async function upgradeOld() {
+  if (upgrading) return; upgrading = true;
+  try {
+    const all = await Store.all();
+    const old = all.filter(r => r.a && r.raw && (r.a.ver || 1) < VER);
+    // a contagem de passadas mudou na versão 4: o fator antigo da passada não vale mais.
+    // Recalcula pelo GPS das corridas que temos (mediana), ou volta pra 1,0.
+    if (localStorage.getItem('calibVer') !== '4') {
+      const fs = all.filter(r => r.raw && r.a && r.a.gps && r.a.gps.dist > 500).map(r => {
+        const b = analyze(r.raw, 1); return b && b.distRaw > 200 ? r.a.gps.dist / b.distRaw : null;
+      }).filter(f => f > 0.5 && f < 2).sort((x, y) => x - y);
+      setCalib(fs.length ? fs[fs.length >> 1] : 1.0);
+      localStorage.setItem('calibVer', '4');
+    }
+    for (const r of old) await reprocess(r, true);
+    if (old.length) { await refreshList(); Cloud.kick(); }
+  } finally { upgrading = false; }
+}
+
+function drawSeries(c, ser, opt) {
   if (!ser.length) return;
+  opt = opt || {};
+  const max = opt.max || 30, color = opt.color || (m => ZONES[zoneOf(m)].c);   // série em km/h
   const dpr = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
   c.width = w * dpr; c.height = h * dpr;
   const g = c.getContext('2d'); g.scale(dpr, dpr);
@@ -395,8 +484,8 @@ function drawSeries(c, ser) {
   for (let i = 0; i < bins; i++) {
     const sl = ser.slice(Math.floor(i * per), Math.floor((i + 1) * per));
     const m = sl.reduce((a, b) => a + b, 0) / (sl.length || 1);
-    const bh = Math.max(2, Math.min(1, m / 1.4) * (h - 4));
-    g.fillStyle = ZONES[zoneOf(m)].c;
+    const bh = Math.max(2, Math.min(1, m / max) * (h - 4));
+    g.fillStyle = color(m);
     g.beginPath(); g.roundRect ? g.roundRect(i * bw + 1, h - bh, Math.max(1, bw - 2), bh, 2) : g.rect(i * bw + 1, h - bh, Math.max(1, bw - 2), bh); g.fill();
   }
 }
@@ -418,4 +507,4 @@ Cloud.subscribe(s => {
   if (s.user || uid !== lastUid) renderAcct(s);
   if (uid !== lastUid) { lastUid = uid; refreshList(); }
 });
-render(); refreshList();
+render(); refreshList().then(upgradeOld);
