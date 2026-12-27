@@ -11,7 +11,7 @@ const Cloud = (() => {
   let user = null;
   const st = { busy: false, error: '', pending: 0, lastOk: 0 };
   const subs = [];
-  let calibHooks = { get: () => 1, set: () => {} };
+  let calibHooks = { get: () => 1, set: () => {} }, weightHooks = { get: () => 0, set: () => {} };
   const emit = () => subs.forEach(f => { try { f({ enabled, user, ...st }); } catch (_) {} });
 
   /* ---------- fila de apagamentos (localStorage, sobrevive a recarregar a página) ---------- */
@@ -123,13 +123,18 @@ const Cloud = (() => {
 
   /* ---------- fator de calibração da passada ---------- */
   async function syncProfile() {
-    const { data, error } = await sb.from('profile').select('calib,updated_at').maybeSingle();
+    // weight_kg vem da migração 2 — se ela ainda não rodou, sincroniza só a calibração
+    let hasW = true, { data, error } = await sb.from('profile').select('calib,weight_kg,updated_at').maybeSingle();
+    if (error && /weight_kg/.test(error.message || '')) { hasW = false; ({ data, error } = await sb.from('profile').select('calib,updated_at').maybeSingle()); }
     if (error) throw error;
     const localAt = +localStorage.getItem('calibAt') || 0, remoteAt = data ? Date.parse(data.updated_at) : 0;
     if (data && remoteAt > localAt && data.calib > 0) {
-      calibHooks.set(data.calib); localStorage.setItem('calibAt', String(remoteAt));
+      calibHooks.set(data.calib); if (hasW && data.weight_kg > 0) weightHooks.set(data.weight_kg);
+      localStorage.setItem('calibAt', String(remoteAt));
     } else if (localAt > remoteAt) {
-      const { error: e2 } = await sb.from('profile').upsert({ user_id: user.id, calib: calibHooks.get(), updated_at: new Date(localAt).toISOString() });
+      const row = { user_id: user.id, calib: calibHooks.get(), updated_at: new Date(localAt).toISOString() };
+      if (hasW) row.weight_kg = weightHooks.get() || null;
+      const { error: e2 } = await sb.from('profile').upsert(row);
       if (e2) throw e2;
     }
   }
@@ -194,6 +199,7 @@ const Cloud = (() => {
   function init(opts) {
     onData = opts.onData || onData;
     if (opts.calib) calibHooks = opts.calib;
+    if (opts.weight) weightHooks = opts.weight;
     if (!enabled) { emit(); return; }
     sb.auth.onAuthStateChange((ev, session) => {
       const nu = session ? session.user : null;

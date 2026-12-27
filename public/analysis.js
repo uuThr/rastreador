@@ -278,7 +278,27 @@
     return a;
   }
 
-  const api = { VER, SPRINT_V, HSR, derive, BLK_N, BLK_B, HDR, ZONES, zoneOf, hav, gpsStats, buildRaw, mergeRaw, rawHeader, analyze, attachGps, keepGps };
+  /* Calorias estimadas (kcal) a partir da velocidade de cada segundo e do peso.
+   * Base: equações do ACSM (andando: VO2 = 0,1·v + 3,5; correndo: 0,2·v + 3,5, em ml/kg/min com v em m/min;
+   * parado ≈ 1,3 MET), 1 L de O2 ≈ 5 kcal. Mais o custo extra das arrancadas pelo modelo de
+   * "inclinação equivalente" de di Prampero (acelerar custa como subir uma rampa) — pesa no futebol. */
+  const WALK_RUN = 2.1;                                  // m/s (~7,5 km/h): troca de andar pra correr
+  function ecPrampero(es) { return (155.4 * es ** 5 - 30.4 * es ** 4 - 43.3 * es ** 3 + 46.3 * es ** 2 + 19.5 * es + 3.6) * Math.sqrt(es * es + 1); }
+  function kcal(a, kg) {
+    const sp = a && a.speed;
+    if (!(kg > 0) || !sp || !sp.length) return null;
+    let tot = 0;
+    for (let i = 0; i < sp.length; i++) {
+      const v = sp[i] || 0, vm = v * 60;
+      const vo2 = v < 0.3 ? 4.5 : v < WALK_RUN ? 0.1 * vm + 3.5 : 0.2 * vm + 3.5;
+      tot += vo2 * kg / 1000 * 5 / 60;                   // kcal neste segundo
+      const acc = i ? v - (sp[i - 1] || 0) : 0;
+      if (acc > 0.1 && v > 0.5) tot += (ecPrampero(Math.min(acc, 6) / 9.81) - 3.6) * v * kg / 4184;
+    }
+    return Math.round(tot);
+  }
+
+  const api = { kcal, VER, SPRINT_V, HSR, derive, BLK_N, BLK_B, HDR, ZONES, zoneOf, hav, gpsStats, buildRaw, mergeRaw, rawHeader, analyze, attachGps, keepGps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Analysis = api;
 })(typeof self !== 'undefined' ? self : this);

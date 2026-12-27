@@ -199,3 +199,16 @@ test('zonas por velocidade (faixas STATSports) e pace médio = duração ÷ dist
   assert.ok(Math.abs(a.vavg - a.dist / a.dur * 3.6) < 1e-9);
   assert.equal(a.zones[4], 0);   // trote não vira sprint
 });
+
+test('calorias: proporcional ao peso, cresce com a velocidade e com arrancadas', () => {
+  const A = require('../public/analysis.js');
+  const run = { speed: Array(1200).fill(152 / 60) };              // 20 min a ~9,1 km/h
+  const k75 = A.kcal(run, 75), k60 = A.kcal(run, 60);
+  assert.ok(k75 > 220 && k75 < 290, 'corrida 20 min 75 kg: ' + k75);
+  assert.ok(Math.abs(k60 / k75 - 0.8) < 0.01);
+  assert.ok(A.kcal({ speed: Array(1200).fill(3.5) }, 75) > k75);  // mais rápido gasta mais
+  const steady = { speed: Array(600).fill(3) }, burst = { speed: Array.from({ length: 600 }, (_, i) => i % 20 < 10 ? 1.5 : 4.5) };
+  assert.ok(A.kcal(burst, 75) > A.kcal(steady, 75));              // mesma média, com arrancadas
+  assert.equal(A.kcal(run, 0), null);                             // sem peso, sem número
+  assert.equal(A.kcal({}, 75), null);
+});

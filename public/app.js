@@ -19,6 +19,20 @@ let calib = +localStorage.getItem('calib') || 1.0;
 let liveBlk = null;       // blocos brutos recebidos ao vivo (corrida)
 // calibração antiga (sem data) entra com data mínima: sobe pra nuvem se lá não houver nada, mas não sobrescreve
 if (localStorage.getItem('calib') && !localStorage.getItem('calibAt')) localStorage.setItem('calibAt', '1');
+let weight = +localStorage.getItem('weight') || 0;   // kg, pra estimar calorias
+function setWeight(v, fromCloud) {
+  weight = v > 0 ? v : 0; localStorage.setItem('weight', String(weight));
+  if (!fromCloud) { localStorage.setItem('calibAt', String(Date.now())); Cloud.kick(); }   // calibAt = data do perfil
+  const inp = $('kgIn');
+  if (inp && document.activeElement !== inp) inp.value = weight || '';
+  const id = $('det').dataset.id; if (id) Store.get(id).then(s => s && showDetail(s));
+}
+function renderBody() {
+  const box = $('body'); if (!box) return;
+  box.innerHTML = '<div class="acct-row"><span class="lbl" style="margin:0">Seu peso (pras calorias)</span>' +
+    '<span><input id="kgIn" type="number" inputmode="decimal" min="20" max="300" step="0.1" placeholder="kg" value="' + (weight || '') + '" style="width:80px;text-align:right"> kg</span></div>';
+  $('kgIn').onchange = () => { const v = parseFloat($('kgIn').value.replace(',', '.')); setWeight(v >= 20 && v <= 300 ? v : 0); };
+}
 function setCalib(v, fromCloud) {
   calib = v; localStorage.setItem('calib', calib.toFixed(3));
   if (!fromCloud) { localStorage.setItem('calibAt', String(Date.now())); Cloud.kick(); }
@@ -371,6 +385,8 @@ function showDetail(s) {
   cell(a.cad, 'Passos/min');
   cell(a.dist && a.strides ? (a.dist / a.strides).toFixed(2).replace('.', ',') + ' m' : '–', 'Passada');
   cell(a.steps.toLocaleString('pt-BR'), 'Passos');
+  const kc = Analysis.kcal(a, weight);
+  cell(kc != null ? kc.toLocaleString('pt-BR') : '<button class="link" id="kgBtn">informar peso</button>', 'Calorias (estimado)');
   cell(a.load.toFixed(0), 'Carga');
   cell(a.maxa.toFixed(1).replace('.', ',') + 'g', 'Maior impacto');
   if (!run) {   // só faz sentido no futebol
@@ -400,6 +416,7 @@ function showDetail(s) {
   h += '<div class="note">Distância, velocidade e piques vêm sempre do sensor no tornozelo, igual no futebol e na corrida, pra dar pra comparar. ' +
     'Pique: acima de ' + kmh(Analysis.SPRINT_V * 3.6) + ' km/h. Zonas pelas faixas de velocidade da STATSports. O GPS do celular (na corrida) fica como referência e calibra a passada' +
     (calib !== 1 ? ' (fator atual: ' + calib.toFixed(2).replace('.', ',') + ')' : '') + '.' +
+    ' Calorias estimadas pela velocidade e pelo peso (sem batimento cardíaco): use pra comparar atividades.' +
     (run ? '' : ' *Passes e chutes são estimados pelo balanço da perna e pelo impacto — ainda precisam ser calibrados com jogos reais.') +
     ' Origem: ' + esc(Store.src(s)) + (s.raw ? '' : ' · bruto só na nuvem') + '.</div>';
   h += '<button class="btn del" id="shareBtn">Compartilhar imagem</button>';
@@ -408,7 +425,11 @@ function showDetail(s) {
   h += '<button class="btn ghost del" id="delBtn">Excluir atividade</button>';
   $('det').innerHTML = h;
   if ($('chv')) drawSeries($('chv'), (a.speed || []).map(x => x * 3.6), { max: Math.max(15, (a.vmax || 0) * 1.05) });
-  $('shareBtn').onclick = () => ShareCard.open(s);
+  if ($('kgBtn')) $('kgBtn').onclick = () => {
+    const v = parseFloat((prompt('Seu peso em kg (usado só pra estimar as calorias):', '') || '').replace(',', '.'));
+    if (v >= 20 && v <= 300) setWeight(v);
+  };
+  $('shareBtn').onclick = () => ShareCard.open(s, weight);
   $('reBtn').onclick = () => reprocess(s);
   $('rawBtn').onclick = () => downloadRaw(s);
   $('delBtn').onclick = async () => {
@@ -501,6 +522,7 @@ setInterval(() => { if (live.state === 1 && live.mode === 1) render(); }, 1000);
 Cloud.init({
   onData: () => refreshList(),
   calib: { get: () => calib, set: v => { setCalib(v, true); } },
+  weight: { get: () => weight, set: v => { setWeight(v, true); } },
 });
 let lastUid;
 Cloud.subscribe(s => {
@@ -509,4 +531,4 @@ Cloud.subscribe(s => {
   if (s.user || uid !== lastUid) renderAcct(s);
   if (uid !== lastUid) { lastUid = uid; refreshList(); }
 });
-render(); refreshList().then(upgradeOld);
+renderBody(); render(); refreshList().then(upgradeOld);
