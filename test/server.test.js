@@ -19,7 +19,7 @@ test('servidor: config.js, site e supabase-js', async () => {
     const idx = await fetch(base + '/');
     assert.equal(idx.status, 200);
     assert.match(await idx.text(), /<script src="app.js"><\/script>/);
-    for (const f of ['app.js', 'analysis.js', 'cloud.js', 'store.js', 'ble.js', 'style.css', 'vendor/supabase.js']) {
+    for (const f of ['app.js', 'analysis.js', 'cloud.js', 'store.js', 'ble.js', 'share.js', 'style.css', 'vendor/supabase.js']) {
       const r = await fetch(base + '/' + f); assert.equal(r.status, 200, f);
     }
     assert.equal((await fetch(base + '/healthz')).status, 200);
