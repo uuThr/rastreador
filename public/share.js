@@ -21,16 +21,16 @@ const ShareCard = (() => {
   }
 
   /* números que entram no card, iguais aos do detalhe */
-  function stats(a) {
+  function stats(a, kc) {
     const pace = a.dist > 0 ? a.dur / (a.dist / 1000) : NaN;
     if (a.mode === 1) return [
       [fmtPace(pace), 'pace médio'], [fmtT(a.dur), 'tempo'], [dec(a.vavg, 1), 'km/h médio'],
-      [String(a.cad || 0), 'passos/min'], [dec(a.vmax, 1), 'km/h máx.'], [String(a.sprints || 0), 'piques'],
+      [String(a.cad || 0), 'passos/min'], [dec(a.vmax, 1), 'km/h máx.'], kc != null ? [kc.toLocaleString('pt-BR'), 'kcal'] : [String(a.sprints || 0), 'piques'],
     ];
     return [
       [fmtT(a.dur), 'tempo'], [String(a.sprints || 0), 'piques'], [dec(a.vmax, 1), 'km/h máx.'],
       [a.passes != null ? String(a.passes) : '–', 'passes'], [a.shots != null ? String(a.shots) : '–', 'chutes'],
-      [a.sprDist != null ? Math.round(a.sprDist) + ' m' : '–', 'em pique'],
+      kc != null ? [kc.toLocaleString('pt-BR'), 'kcal'] : [a.sprDist != null ? Math.round(a.sprDist) + ' m' : '–', 'em pique'],
     ];
   }
 
@@ -82,8 +82,8 @@ const ShareCard = (() => {
     } else { g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 18; }
     g.textBaseline = 'alphabetic';
     // cabeçalho
-    const L = story ? { head: 170, box: [270, 760], km: 1270, r1: 1420, r2: 1610, foot: 1820 }
-                    : { head: 140, box: [200, 470], km: 860, r1: 990, r2: 1150, foot: 1280 };
+    const L = story ? { head: 170, box: [270, 800], km: 1330, r1: 1490, r2: 1690 }
+                    : { head: 140, box: [200, 490], km: 900, r1: 1040, r2: 1210 };
     g.fillStyle = col; g.font = '800 46px ' + FONT;
     spaced(g, a.mode === 1 ? 'CORRIDA' : 'FUTEBOL', M, L.head, 10);
     const d = a.start ? new Date(a.start * 1000) : new Date((s.ts || 0) * 1000);
@@ -104,15 +104,13 @@ const ShareCard = (() => {
     g.fillText(kmTxt, M - 8, L.km);
     g.fillStyle = dim; g.font = '800 ' + (story ? 84 : 72) + 'px ' + FONT; g.fillText('km', M + kw + 14, L.km);
     // duas linhas de números
-    const st = stats(a), cw = (W - 2 * M) / 3;
+    const st = stats(a, Analysis.kcal(a, opt.kg)), cw = (W - 2 * M) / 3;
     st.forEach(([v, l], i) => {
       const x = M + (i % 3) * cw, y = i < 3 ? L.r1 : L.r2;
       g.fillStyle = '#ffffff'; g.font = '800 ' + (story ? 84 : 74) + 'px ' + FONT; g.fillText(v, x, y);
       g.fillStyle = dim; g.font = '600 ' + (story ? 34 : 30) + 'px ' + FONT; g.fillText(l, x, y + (story ? 50 : 44));
     });
     // rodapé
-    g.fillStyle = col; g.beginPath(); g.arc(M + 9, L.foot - 11, 9, 0, 7); g.fill();
-    g.fillStyle = dim; g.font = '800 30px ' + FONT; spaced(g, 'RASTREADOR', M + 32, L.foot, 8);
     return c;
   }
 
@@ -122,8 +120,8 @@ const ShareCard = (() => {
   };
 
   /* prévia em tela cheia com as opções e o botão de compartilhar */
-  function open(s) {
-    const opt = { format: 'story', transparent: false };
+  function open(s, kg) {
+    const opt = { format: 'story', transparent: false, kg };
     const box = document.createElement('div'); box.className = 'share-ov';
     box.innerHTML = '<div class="share-top"><div class="share-seg" data-k="format"><button data-v="story">Story</button><button data-v="feed">Feed</button></div>' +
       '<div class="share-seg" data-k="transparent"><button data-v="0">Fundo escuro</button><button data-v="1">Transparente</button></div></div>' +

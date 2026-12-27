@@ -43,6 +43,7 @@ npm test
 
 1. Crie o projeto.
 2. Rode a migration `supabase/migrations/20261215000000_init.sql` (SQL Editor → colar → Run, ou `supabase db push` com a CLI).
+3. Rode também `supabase/migrations/20261227000000_weight.sql` (coluna do peso, pras calorias). Sem ela o site funciona, só não guarda o peso na nuvem.
    Ela cria `sessions`, `profile`, o bucket privado `raw` e as políticas RLS (cada um só vê o que é seu).
 3. **Login por e-mail e senha.** Em *Authentication → Sign In / Providers → Email*, desligue **Confirm email**
    pra não precisar abrir link nenhum: a conta é criada e já entra direto no Bluefy.
