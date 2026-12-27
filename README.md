@@ -12,6 +12,7 @@ public/            site estático (sem build, sem framework)
   store.js         IndexedDB local (offline-first)
   ble.js           Web Bluetooth (Nordic UART)
   cloud.js         Supabase: login por e-mail e senha, envio/baixa, fila offline
+  share.js         card da atividade pra postar (Story/Feed, fundo escuro ou transparente)
   app.js           tela, protocolo com o Stick, histórico
 server.js          Express: serve public/, /config.js e /vendor/supabase.js
 supabase/migrations/  tabelas, RLS e bucket

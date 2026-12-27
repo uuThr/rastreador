@@ -402,11 +402,13 @@ function showDetail(s) {
     (calib !== 1 ? ' (fator atual: ' + calib.toFixed(2).replace('.', ',') + ')' : '') + '.' +
     (run ? '' : ' *Passes e chutes são estimados pelo balanço da perna e pelo impacto — ainda precisam ser calibrados com jogos reais.') +
     ' Origem: ' + esc(Store.src(s)) + (s.raw ? '' : ' · bruto só na nuvem') + '.</div>';
+  h += '<button class="btn del" id="shareBtn">Compartilhar imagem</button>';
   h += '<button class="btn ghost del" id="reBtn">Reprocessar do bruto</button><div class="msg" id="reMsg"></div>';
   h += '<button class="btn ghost del" id="rawBtn">Baixar o bruto (.r4)</button>';
   h += '<button class="btn ghost del" id="delBtn">Excluir atividade</button>';
   $('det').innerHTML = h;
   if ($('chv')) drawSeries($('chv'), (a.speed || []).map(x => x * 3.6), { max: Math.max(15, (a.vmax || 0) * 1.05) });
+  $('shareBtn').onclick = () => ShareCard.open(s);
   $('reBtn').onclick = () => reprocess(s);
   $('rawBtn').onclick = () => downloadRaw(s);
   $('delBtn').onclick = async () => {
