@@ -13,6 +13,7 @@ public/            site estático (sem build, sem framework)
   ble.js           Web Bluetooth (Nordic UART)
   cloud.js         Supabase: login por e-mail e senha, envio/baixa, fila offline
   share.js         card da atividade pra postar (Story/Feed, fundo escuro ou transparente)
+lib/report.js      texto/JSON do link de leitura (/s/<chave>)
   app.js           tela, protocolo com o Stick, histórico
 server.js          Express: serve public/, /config.js e /vendor/supabase.js
 supabase/migrations/  tabelas, RLS e bucket
@@ -42,9 +43,11 @@ npm test
 ### 1. Supabase
 
 1. Crie o projeto.
-2. Rode a migration `supabase/migrations/20261215000000_init.sql` (SQL Editor → colar → Run, ou `supabase db push` com a CLI).
-3. Rode também `supabase/migrations/20261227000000_weight.sql` (coluna do peso, pras calorias). Sem ela o site funciona, só não guarda o peso na nuvem.
-   Ela cria `sessions`, `profile`, o bucket privado `raw` e as políticas RLS (cada um só vê o que é seu).
+2. Rode as migrations de `supabase/migrations/`, em ordem (SQL Editor → colar → Run, ou `supabase db push` com a CLI):
+   - `20261215000000_init.sql`: `sessions`, `profile`, o bucket privado `raw` e as políticas RLS (cada um só vê o que é seu);
+   - `20261227000000_weight.sql`: peso (calorias). Sem ela o site funciona, só não guarda o peso na nuvem;
+   - `20261228000000_share_link.sql`: link de leitura (chave no perfil + função `shared_activities`, que devolve só as colunas
+     permitidas, sem o trajeto do GPS).
 3. **Login por e-mail e senha.** Em *Authentication → Sign In / Providers → Email*, desligue **Confirm email**
    pra não precisar abrir link nenhum: a conta é criada e já entra direto no Bluefy.
    (Se deixar ligado, o Supabase manda um link de confirmação uma vez; depois de clicar, é só tocar em *Entrar*.)

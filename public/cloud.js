@@ -196,6 +196,26 @@ const Cloud = (() => {
     return data.arrayBuffer();
   }
 
+  /* ---------- link de leitura (chave aleatória no perfil) ---------- */
+  async function getShare() {
+    if (!enabled || !user) return null;
+    const { data, error } = await sb.from('profile').select('share_token').maybeSingle();
+    if (error) throw error;
+    return data && data.share_token || null;
+  }
+  async function setShare(on) {
+    if (!enabled || !user) throw new Error('Entre na sua conta primeiro.');
+    let tok = null;
+    if (on) {
+      const b = crypto.getRandomValues(new Uint8Array(24));
+      tok = btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');   // 32 caracteres
+    }
+    let tz = null; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (_) {}
+    const { error } = await sb.from('profile').upsert({ user_id: user.id, share_token: tok, share_tz: tz });
+    if (error) throw error;
+    return tok;
+  }
+
   function init(opts) {
     onData = opts.onData || onData;
     if (opts.calib) calibHooks = opts.calib;
@@ -213,7 +233,7 @@ const Cloud = (() => {
   }
 
   return {
-    enabled, init, kick, queueDelete, signIn, signUp, signOut, fetchRaw,
+    enabled, init, kick, queueDelete, signIn, signUp, signOut, fetchRaw, getShare, setShare,
     get user() { return user; }, get state() { return { enabled, user, ...st }; },
     subscribe(f) { subs.push(f); f({ enabled, user, ...st }); },
     refreshCount: () => countPending().then(emit),

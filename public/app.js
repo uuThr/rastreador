@@ -299,8 +299,9 @@ function renderAcct(s) {
   if (s.user) {
     const st = s.busy ? 'sincronizando…' : s.error ? 'sem conexão com a nuvem — tento de novo depois' : s.pending ? s.pending + ' pendente(s) pra nuvem' : 'tudo salvo na nuvem ✓';
     box.innerHTML = '<div class="acct-row"><span>☁︎ ' + esc(s.user.email || '') + '</span><button class="link" id="outBtn">Sair</button></div>' +
-      '<div class="msg">' + esc(st) + '</div>';
+      '<div class="msg">' + esc(st) + '</div><div id="shareBox" class="share-link"></div>';
     $('outBtn').onclick = async () => { if (confirm('Sair da conta? As atividades continuam salvas neste celular.')) await Cloud.signOut(); };
+    renderShareLink();
     return;
   }
   box.innerHTML = '<div class="lbl" style="margin:0 0 8px">Entre pra guardar tudo na nuvem</div>' +
@@ -323,6 +324,35 @@ function renderAcct(s) {
   $('upBtn').onclick = () => go(async (e, p) => (await Cloud.signUp(e, p)) ? '' :
     'Conta criada. Confirme pelo link que chegou no e-mail e depois toque em Entrar.', 'Criando conta…');
   $('passIn').addEventListener('keydown', ev => { if (ev.key === 'Enter') $('inBtn').click(); });
+}
+
+/* link de leitura: endereço com chave aleatória pra mandar pra quem (ou pra qual chat) acompanha o treino */
+let shareTok, shareMsg = '';
+async function renderShareLink(reload) {
+  const box = $('shareBox'); if (!box) return;
+  if (shareTok === undefined || reload) {
+    try { shareTok = await Cloud.getShare(); shareMsg = ''; }
+    catch (e) { shareTok = undefined; box.innerHTML = '<div class="msg">' + (/share_token/.test(e.message || '') ? 'Link de leitura: falta rodar a migração 20261228000000_share_link.sql no Supabase.' : 'Não deu pra ver o link de leitura agora.') + '</div>'; return; }
+    if (!$('shareBox')) return;
+  }
+  const url = shareTok ? location.origin + '/s/' + shareTok : '';
+  $('shareBox').innerHTML = shareTok
+    ? '<div class="lbl" style="margin:10px 0 6px">Link de leitura (todas as atividades, sem o trajeto do GPS)</div>' +
+      '<input id="shareUrl" readonly value="' + esc(url) + '">' +
+      '<div class="acct-row" style="margin-top:8px"><button class="btn small" id="shCopy" style="flex:1">Copiar</button>' +
+      '<button class="btn small ghost" id="shOff" style="flex:1">Revogar</button></div><div class="msg">' + esc(shareMsg) + '</div>'
+    : '<button class="btn small ghost" id="shOn" style="margin-top:10px;width:100%">Gerar link de leitura</button><div class="msg">' + esc(shareMsg) + '</div>';
+  const run = async (on, done) => {
+    try { shareTok = await Cloud.setShare(on); shareMsg = done; } catch (e) { shareMsg = 'Não deu: ' + (e.message || e); }
+    renderShareLink();
+  };
+  if ($('shOn')) $('shOn').onclick = () => run(true, 'Link criado. Quem tiver o link só consegue ler.');
+  if ($('shOff')) $('shOff').onclick = () => { if (confirm('Revogar o link? Quem tiver ele perde o acesso na hora.')) run(false, 'Link revogado.'); };
+  if ($('shCopy')) $('shCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(url); shareMsg = 'Copiado ✓'; }
+    catch (_) { $('shareUrl').select(); shareMsg = 'Selecionei o link — toque em Copiar no menu.'; }
+    const m = $('shareBox').querySelector('.msg'); if (m) m.textContent = shareMsg;
+  };
 }
 
 /* ================== histórico + detalhe ================== */
@@ -539,6 +569,7 @@ let lastUid;
 Cloud.subscribe(s => {
   const uid = s.user ? s.user.id : null;
   // deslogado: não redesenha à toa (apagaria o que está sendo digitado)
+  if (uid !== lastUid) { shareTok = undefined; shareMsg = ''; }
   if (s.user || uid !== lastUid) renderAcct(s);
   if (uid !== lastUid) { lastUid = uid; refreshList(); }
 });
