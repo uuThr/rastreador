@@ -414,7 +414,7 @@ function showDetail(s) {
       '<div><div class="num">' + (Math.round(f) > 0 ? '+' : '') + (Math.round(f) || 0) + '%</div><div class="lbl">Intensidade</div></div></div>';
   }
   h += '<div class="note">Distância, velocidade e piques vêm sempre do sensor no tornozelo, igual no futebol e na corrida, pra dar pra comparar. ' +
-    'Pique: acima de ' + kmh(Analysis.SPRINT_V * 3.6) + ' km/h. Zonas pelas faixas de velocidade da STATSports. O GPS do celular (na corrida) fica como referência e calibra a passada' +
+    'Pique: arrancada de pelo menos 3 s acima de 12 km/h e bem mais rápida (1,4×) que o seu ritmo dos 30 s anteriores. Zonas pelas faixas de velocidade da STATSports. O GPS do celular (na corrida) fica como referência e calibra a passada' +
     (calib !== 1 ? ' (fator atual: ' + calib.toFixed(2).replace('.', ',') + ')' : '') + '.' +
     ' Calorias estimadas pela velocidade e pelo peso (sem batimento cardíaco): use pra comparar atividades.' +
     (run ? '' : ' *Passes e chutes são estimados pelo balanço da perna e pelo impacto — ainda precisam ser calibrados com jogos reais.') +
@@ -481,7 +481,13 @@ async function upgradeOld() {
   if (upgrading) return; upgrading = true;
   try {
     const all = await Store.all();
-    const old = all.filter(r => r.a && r.raw && (r.a.ver || 1) < VER);
+    // versão 5 só mudou o que sai da velocidade (piques, acelerações): refaz direto, sem o bruto
+    const v4 = all.filter(r => r.a && r.a.ver === 4 && r.a.speed);
+    for (const r of v4) {
+      const a = Analysis.derive({ ...r.a }); a.ver = VER;
+      await Store.put({ ...r, a, ts: Store.ts(r), src: Store.src(r), rev: (r.rev || 0) + 1, synced: false });
+    }
+    const old = (await Store.all()).filter(r => r.a && r.raw && (r.a.ver || 1) < VER);
     // a contagem de passadas mudou na versão 4: o fator antigo da passada não vale mais.
     // Recalcula pelo GPS das corridas que temos (mediana), ou volta pra 1,0.
     if (localStorage.getItem('calibVer') !== '4') {
@@ -492,7 +498,7 @@ async function upgradeOld() {
       localStorage.setItem('calibVer', '4');
     }
     for (const r of old) await reprocess(r, true);
-    if (old.length) { await refreshList(); Cloud.kick(); }
+    if (old.length || v4.length) { await refreshList(); Cloud.kick(); }
   } finally { upgrading = false; }
 }
 
@@ -520,7 +526,7 @@ addEventListener('load', () => { pager.scrollLeft = pager.clientWidth; });
 setInterval(() => { if (live.state === 1 && live.mode === 1) render(); }, 1000);
 
 Cloud.init({
-  onData: () => refreshList(),
+  onData: () => refreshList().then(upgradeOld),
   calib: { get: () => calib, set: v => { setCalib(v, true); } },
   weight: { get: () => weight, set: v => { setWeight(v, true); } },
 });
