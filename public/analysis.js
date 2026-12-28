@@ -4,12 +4,16 @@
 (function (root) {
   'use strict';
   const BLK_N = 45, BLK_B = 4 + 45 * 9, HDR = 12;
-  const VER = 4;                       // versão da análise: registros antigos são reprocessados
+  const VER = 5;                       // versão da análise: registros antigos são reprocessados
   const SWING_ON = 120, SWING_OFF = 40, STRIDE_MIN_S = 0.4;   // balanço: entra > 120 °/s, sai < 40 °/s
   // toque na bola (tornozelo): balanço ≥ 700 °/s, ≥ 1,5× as passadas recentes e impacto ≥ 3 g
   const TOUCH_GYRO = 700, TOUCH_REL = 1.5, TOUCH_G = 3;
   const SHOT_GYRO = 1300, SHOT_G = 8;  // acima disso é chute; abaixo, passe
-  const SPRINT_V = 5.5, SPRINT_MIN_S = 1;   // pique (futebol e corrida): ≥ 19,8 km/h por ≥ 1 s
+  /* pique (futebol e corrida), pelo esforço e não por um número de profissional:
+   * arranca quando passa de 12 km/h E fica ≥ 1,4× mais rápido que o normal dos 30 s anteriores;
+   * segue enquanto ficar acima de ~10 km/h e de 1,2× aquele normal; vale se durar ≥ 3 s. */
+  const PIQ_MIN = 12 / 3.6, PIQ_REL = 1.4, PIQ_KEEP = 1.2, PIQ_MIN_S = 3, PIQ_BASE_S = 30;
+  const SPRINT_V = PIQ_MIN;
   const HSR = 5.5;                     // alta velocidade: ≥ 19,8 km/h
   const REST_I = 0.12, WALK_V = 7 / 3.6;   // parado: quase sem movimento; caminhada: < 7 km/h
   // zonas por velocidade (km/h), nas faixas usadas pela STATSports
@@ -205,7 +209,19 @@
     const ser = a.series || [], spd = a.speed || [], n = Math.min(ser.length, spd.length) || ser.length;
     const sp = i => spd[i] || 0;
     // piques: mesma regra nos dois modos, pela velocidade do sensor
-    const segs = segments(n, i => sp(i) >= SPRINT_V, SPRINT_MIN_S);
+    const base = i => {                                   // velocidade "normal" antes de i (mediana)
+      const w = []; for (let j = Math.max(0, i - PIQ_BASE_S); j < i - 4; j++) w.push(sp(j));
+      return w.length >= 5 ? w.sort((x, y) => x - y)[w.length >> 1] : null;   // sem histórico ainda: não decide
+    };
+    const segs = [];
+    for (let i = 0; i < n; i++) {
+      const b0 = base(i);
+      if (b0 == null || sp(i) < Math.max(PIQ_MIN, PIQ_REL * b0)) continue;
+      const keep = Math.max(PIQ_MIN * 0.85, PIQ_KEEP * b0);
+      let e = i; while (e < n && sp(e) >= keep) e++;
+      if (e - i >= PIQ_MIN_S) segs.push([i, e]);
+      i = e;
+    }
     const list = segs.map(([s0, e]) => {
       let d = 0, vm = 0; for (let i = s0; i < e; i++) { d += sp(i); vm = Math.max(vm, sp(i)); }
       return { t: s0, dur: e - s0, dist: +d.toFixed(1), vavg: +(d / (e - s0)).toFixed(2), vmax: +vm.toFixed(2) };
@@ -233,9 +249,9 @@
     a.vmove = a.moveS ? (a.dist || dSum) / a.moveS * 3.6 : 0;
     a.hsDist = spd.reduce((x, v) => x + (v >= HSR ? v : 0), 0);                  // m acima de 19,8 km/h
     a.mpm = a.dur ? (a.dist || dSum) / (a.dur / 60) : 0;                         // metros por minuto
-    // acelerações: ganho ≥ 2 m/s em até 2 s
+    // acelerações: ganho ≥ 2 m/s (7,2 km/h) em até 3 s (a velocidade já vem suavizada em 3 s)
     let acc = 0, aRef = -9;
-    for (let i = 2; i < spd.length; i++) if (sp(i) - Math.min(sp(i - 1), sp(i - 2)) >= 2 && i - aRef > 3) { acc++; aRef = i; }
+    for (let i = 3; i < spd.length; i++) if (sp(i) - Math.min(sp(i - 1), sp(i - 2), sp(i - 3)) >= 2 && i - aRef > 4) { acc++; aRef = i; }
     a.accels = acc;
     // parciais por km, pela distância do sensor
     const splits = []; let cum = 0, k = 1, last = 0;
