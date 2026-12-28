@@ -219,14 +219,14 @@ test('piques pelo esforço: 6 tiros de ~30 s de amador contam; corrida constante
   // 6 min trotando a ~10 km/h, depois 6 tiros (25–30 s a 15–17 km/h) com 90 s andando entre eles
   const sp = Array(360).fill(2.8);
   [28, 30, 25, 27, 30, 26].forEach((d, k) => {
-    for (let i = 0; i < 3; i++) sp.push(1.3 + (i + 1) * 0.9);                 // arrancada (já suavizada)
+    for (let i = 0; i < 5; i++) sp.push(1.3 + (i + 1) * 0.55);                // arrancada de amador: ~5 s até o topo
     for (let i = 0; i < d; i++) sp.push(4.2 + 0.4 * Math.sin(i / 3) + k * 0.05);
     for (let i = 0; i < 90; i++) sp.push(1.3);
   });
   const a = mk(sp);
   assert.equal(a.sprints, 6, 'tiros: ' + JSON.stringify(a.sprList.map(s => s.dur)));
   a.sprList.forEach(s => assert.ok(s.dur >= 24 && s.dur <= 34, 'duração ' + s.dur));
-  assert.ok(a.accels >= 6, 'acelerações ' + a.accels);
+  assert.equal(a.accels, 6, 'acelerações ' + a.accels);                        // uma por tiro
   assert.equal(mk(Array(1200).fill(3.6)).sprints, 0);                         // 13 km/h constante: sem pique
   assert.equal(mk(Array(1200).fill(2.5).map((v, i) => v + 0.3 * Math.sin(i / 7))).sprints, 0);  // trote oscilando
   // futebol: arrancadas curtas (4 s) saindo do trote contam

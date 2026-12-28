@@ -481,8 +481,8 @@ async function upgradeOld() {
   if (upgrading) return; upgrading = true;
   try {
     const all = await Store.all();
-    // versão 5 só mudou o que sai da velocidade (piques, acelerações): refaz direto, sem o bruto
-    const v4 = all.filter(r => r.a && r.a.ver === 4 && r.a.speed);
+    // versões 5 e 6 só mudaram o que sai da velocidade (piques, acelerações): refaz direto, sem o bruto
+    const v4 = all.filter(r => r.a && r.a.ver >= 4 && r.a.ver < VER && r.a.speed);
     for (const r of v4) {
       const a = Analysis.derive({ ...r.a }); a.ver = VER;
       await Store.put({ ...r, a, ts: Store.ts(r), src: Store.src(r), rev: (r.rev || 0) + 1, synced: false });
