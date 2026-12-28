@@ -4,7 +4,7 @@
 (function (root) {
   'use strict';
   const BLK_N = 45, BLK_B = 4 + 45 * 9, HDR = 12;
-  const VER = 6;                       // versão da análise: registros antigos são reprocessados
+  const VER = 7;                       // versão da análise: registros antigos são reprocessados
   const SWING_ON = 120, SWING_OFF = 40, STRIDE_MIN_S = 0.4;   // balanço: entra > 120 °/s, sai < 40 °/s
   // toque na bola (tornozelo): balanço ≥ 700 °/s, ≥ 1,5× as passadas recentes e impacto ≥ 3 g
   const TOUCH_GYRO = 700, TOUCH_REL = 1.5, TOUCH_G = 3;
@@ -99,7 +99,7 @@
     const sec = Array.from({ length: dur }, () => ({ si: 0, sn: 0, amax: 0, strides: 0, dist: 0 }));
     let gx = 0, gy = 0, gz = 1;               // gravidade (passa-baixa)
     let load = 0, maxa = 0, strides = 0, distRaw = 0;
-    let lastPk = -1, pk = 0, pkT = 0, pkMag = 0, above = false; const pkHist = [];  // passadas pelo giro da canela
+    let lastPk = -1, pk = 0, pkT = 0, pkMag = 0, above = false; const pkHist = [], st = [];  // passadas pelo giro da canela; st: [t, comprimento]
     let ff = 0, jumps = 0, jRef = -9; const swings = [];   // todo balanço da perna: [t, pico °/s, maior |a|]
     const yawBuf = []; let dirs = 0, dRef = -9;
     for (let i = 0; i < n; i++) {
@@ -123,7 +123,7 @@
           pkHist.push([pkT, pk]); if (pkHist.length > 7) pkHist.shift();
           lastPk = pkT; strides++;
           const L = Math.max(0.8, Math.min(4.5, 0.5 + 0.0035 * pk));
-          distRaw += L; const sp = sec[Math.min(dur - 1, Math.floor(pkT))]; sp.strides++; sp.dist += L;
+          distRaw += L; const sp = sec[Math.min(dur - 1, Math.floor(pkT))]; sp.strides++; sp.dist += L; st.push([pkT, L]);
         }
       }
       // salto: queda livre (|a|<0,4 g) por 170 ms ou mais
@@ -161,6 +161,8 @@
       fatigue: i1 ? (i2 - i1) / i1 * 100 : 0,
       series: sec.map(s => +s.am.toFixed(2)),
       speed: spdRaw.map(v => +v.toFixed(2)),   // m/s por segundo (passadas)
+      // velocidade de cada passada, sem suavizar (pra acelerações): [t·10, v·100, t·10, v·100, …]
+      sv: strideSpeeds(st, calib),
     };
     return derive(a);
   }
@@ -204,6 +206,42 @@
     return out;
   }
 
+  /* velocidade passada a passada: comprimento ÷ tempo desde a passada anterior do mesmo pé.
+   * Depois de uma pausa (> 2 s) a passada não tem velocidade definida e entra como 0. */
+  function strideSpeeds(st, calib) {
+    const out = [];
+    for (let k = 0; k < st.length; k++) {
+      const dt = k ? st[k][0] - st[k - 1][0] : 0;
+      const v = dt > 0.4 && dt < 2 ? st[k][1] * calib / dt : 0;
+      out.push(Math.round(st[k][0] * 10), Math.round(v * 100));
+    }
+    return out;
+  }
+  /* desempacota sv e suaviza em 2 passadas (cada passada sozinha é ruidosa) */
+  function unpackSv(sv) {
+    const t = [], v = [];
+    for (let i = 0; i + 1 < sv.length; i += 2) { t.push(sv[i] / 10); v.push(sv[i + 1] / 100); }
+    return { t, v: v.map((x, k) => k && v[k - 1] && x ? (x + v[k - 1]) / 2 : x) };
+  }
+  /* aceleração = arrancada: em até ACC_WIN s ganha ≥ ACC_GAIN m/s e fica ≥ ACC_REL× mais rápido,
+   * chegando a ≥ ACC_MINV, e as 2 passadas seguintes continuam rápidas (não é uma passada errada).
+   * Calibrado num treino real de 6 tiros saindo do trote: a arrancada leva ~2 passadas (1,5 s)
+   * de 8 pra 12–13 km/h; o trote em si varia ±1 km/h entre passadas. Uma por arrancada (espera 6 s). */
+  const ACC_GAIN = 1.0, ACC_REL = 1.3, ACC_WIN = 2, ACC_MINV = 2.8, ACC_GAP = 6;
+  function strideAccels(S) {
+    const out = []; let last = -99;
+    for (let k = 1; k + 2 < S.t.length; k++) {
+      if (S.v[k] < ACC_MINV || S.t[k] - last <= ACC_GAP) continue;
+      let lo = Infinity;
+      for (let j = k - 1; j >= 0 && S.t[k] - S.t[j] <= ACC_WIN; j--) lo = Math.min(lo, S.v[j]);
+      if (lo === Infinity) lo = 0;                       // saiu do parado (passada anterior longe)
+      if (S.v[k] - lo >= ACC_GAIN && S.v[k] >= ACC_REL * lo && Math.min(S.v[k + 1], S.v[k + 2]) >= lo + 0.7 * ACC_GAIN) {
+        out.push(+S.t[k].toFixed(1)); last = S.t[k];
+      }
+    }
+    return out;
+  }
+
   /* tudo que sai das séries por segundo (intensidade e velocidade). Roda de novo quando chega o GPS. */
   function derive(a) {
     const ser = a.series || [], spd = a.speed || [], n = Math.min(ser.length, spd.length) || ser.length;
@@ -226,6 +264,22 @@
       let d = 0, vm = 0; for (let i = s0; i < e; i++) { d += sp(i); vm = Math.max(vm, sp(i)); }
       return { t: s0, dur: e - s0, dist: +d.toFixed(1), vavg: +(d / (e - s0)).toFixed(2), vmax: +vm.toFixed(2) };
     });
+    if (a.sv && a.sv.length) {
+      // tempo até o topo, passada a passada: da última passada no ritmo de antes (mediana de 3–10 s antes)
+      // até chegar a 95% da velocidade de cruzeiro do pique (mediana das passadas dentro dele)
+      const S = unpackSv(a.sv);
+      list.forEach(p => {
+        const s0 = p.t, e = p.t + p.dur, pre = [], ins = [];
+        S.t.forEach((t, j) => { if (t >= s0 - 10 && t < s0 - 3) pre.push(S.v[j]); if (t >= s0 && t < e) ins.push(S.v[j]); });
+        if (!ins.length) return;
+        const base = pre.length ? median(pre) : 0, cruise = median(ins);
+        let st = -1;
+        for (let j = 0; j < S.t.length && S.t[j] < s0 + 2; j++) if (S.t[j] >= s0 - 8 && S.v[j] <= base + 0.5) st = j;
+        if (st < 0) return;
+        const hit = S.t.findIndex((t, j) => j > st && S.v[j] >= 0.95 * cruise);
+        if (hit >= 0) p.ramp = +(S.t[hit] - S.t[st]).toFixed(1);
+      });
+    }
     a.sprList = list;
     a.sprints = list.length;
     a.sprLong = list.reduce((x, s) => Math.max(x, s.dur), 0);
@@ -249,14 +303,19 @@
     a.vmove = a.moveS ? (a.dist || dSum) / a.moveS * 3.6 : 0;
     a.hsDist = spd.reduce((x, v) => x + (v >= HSR ? v : 0), 0);                  // m acima de 19,8 km/h
     a.mpm = a.dur ? (a.dist || dSum) / (a.dur / 60) : 0;                         // metros por minuto
-    // acelerações: ganho ≥ 2 m/s (7,2 km/h) em até 5 s — amador leva uns 4–5 s pra chegar no topo,
+    // acelerações: passada a passada quando há (análise nova); senão pela velocidade por segundo.
+    if (a.sv && a.sv.length) { a.accList = strideAccels(unpackSv(a.sv)); a.accels = a.accList.length; }
+    else a.accels = accelsPerSecond();
+    function accelsPerSecond() {
+    // ganho ≥ 2 m/s (7,2 km/h) em até 5 s — amador leva uns 4–5 s pra chegar no topo,
     // e a velocidade já vem suavizada em 3 s. Uma por arrancada (espera 6 s pra contar outra).
     let acc = 0, aRef = -99;
     for (let i = 1; i < spd.length; i++) {
       let lo = Infinity; for (let j = Math.max(0, i - 5); j < i; j++) lo = Math.min(lo, sp(j));
       if (sp(i) - lo >= 2 && i - aRef > 6) { acc++; aRef = i; }
     }
-    a.accels = acc;
+    return acc;
+    }
     // parciais por km, pela distância do sensor
     const splits = []; let cum = 0, k = 1, last = 0;
     for (let i = 0; i < spd.length; i++) { cum += sp(i); if (cum >= k * 1000) { splits.push(i + 1 - last); last = i + 1; k++; } }
@@ -318,7 +377,7 @@
     return Math.round(tot);
   }
 
-  const api = { kcal, VER, SPRINT_V, HSR, derive, BLK_N, BLK_B, HDR, ZONES, zoneOf, hav, gpsStats, buildRaw, mergeRaw, rawHeader, analyze, attachGps, keepGps };
+  const api = { strideSpeeds, unpackSv, kcal, VER, SPRINT_V, HSR, derive, BLK_N, BLK_B, HDR, ZONES, zoneOf, hav, gpsStats, buildRaw, mergeRaw, rawHeader, analyze, attachGps, keepGps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Analysis = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -350,9 +350,9 @@ const sigOf = s => [s.id, s.rev || 0, s.cloudAt || '', s.raw ? 1 : 0, (s.a && s.
 function sprintTable(a) {
   const L = a.sprList || [];
   if (!L.length) return '<div class="sec">Piques</div><div class="lbl" style="margin:0">Nenhum pique nesta atividade.</div>';
-  let h = '<div class="sec">Piques</div><div class="sprints"><span>#</span><span>início</span><span>tempo</span><span>metros</span><span>km/h méd.</span><span>km/h máx.</span>';
+  let h = '<div class="sec">Piques</div><div class="sprints"><span>#</span><span>início</span><span>tempo</span><span>metros</span><span>km/h máx.</span><span>até o topo</span>';
   L.forEach((p, i) => { h += '<b>' + (i + 1) + '</b><span>' + mmss(p.t) + '</span><span>' + p.dur + ' s</span><span>' + Math.round(p.dist) + ' m</span><span>' +
-    kmh(p.vavg * 3.6) + '</span><span>' + kmh(p.vmax * 3.6) + '</span>'; });
+    kmh(p.vmax * 3.6) + '</span><span>' + (p.ramp != null ? String(p.ramp).replace('.', ',') + ' s' : '–') + '</span>'; });
   return h + '</div>';
 }
 function showDetail(s) {
@@ -481,10 +481,15 @@ async function upgradeOld() {
   if (upgrading) return; upgrading = true;
   try {
     const all = await Store.all();
-    // versões 5 e 6 só mudaram o que sai da velocidade (piques, acelerações): refaz direto, sem o bruto
+    // da versão 4 em diante a passada não mudou: refaz com a MESMA calibração que a atividade já tinha
+    // (a distância não muda). Com o bruto no celular, refaz tudo (ganha a velocidade passada a passada);
+    // sem ele (só na nuvem), refaz o que sai da velocidade por segundo.
     const v4 = all.filter(r => r.a && r.a.ver >= 4 && r.a.ver < VER && r.a.speed);
     for (const r of v4) {
-      const a = Analysis.derive({ ...r.a }); a.ver = VER;
+      const own = r.a.distRaw > 0 && r.a.dist > 0 ? r.a.dist / r.a.distRaw : calib;
+      let a = r.raw ? analyze(r.raw, own) : null;
+      if (a) { keepGps(a, r.a); if (r.a.live) a.live = true; }
+      else { a = Analysis.derive({ ...r.a }); a.ver = VER; }
       await Store.put({ ...r, a, ts: Store.ts(r), src: Store.src(r), rev: (r.rev || 0) + 1, synced: false });
     }
     const old = (await Store.all()).filter(r => r.a && r.raw && (r.a.ver || 1) < VER);

@@ -233,3 +233,20 @@ test('piques pelo esforço: 6 tiros de ~30 s de amador contam; corrida constante
   const f = []; for (let k = 0; k < 10; k++) { for (let i = 0; i < 50; i++) f.push(2.2); for (let i = 0; i < 4; i++) f.push(4.6); }
   assert.equal(mk(f).sprints, 10);
 });
+
+test('acelerações passada a passada: arrancada saindo do trote conta; passada errada e trote não', () => {
+  const A = require('../public/analysis.js');
+  const st = []; let t = 0;
+  const run = (n, per, L) => { for (let i = 0; i < n; i++) { t += per; st.push([t, L]); } };
+  run(80, 0.75, 1.65);                                   // trote ~8 km/h
+  for (let k = 0; k < 6; k++) {
+    run(2, 0.65, 2.1); run(30, 0.6, 2.3);                // arrancada: 2 passadas até ~13 km/h, mantém
+    run(120, 0.75, 1.65);                                // volta pro trote
+  }
+  run(3, 0.75, 1.65); t += 0.25; st.push([t, 1.65]); run(60, 0.75, 1.65);   // passada detectada errada (período curto)
+  const sv = A.strideSpeeds(st, 1);
+  const a = A.derive({ mode: 1, dur: Math.ceil(t), dist: 1, series: [], speed: [], sv });
+  assert.equal(a.accels, 6, JSON.stringify(a.accList));
+  const steady = []; t = 0; for (let i = 0; i < 1500; i++) { t += 0.7 + 0.1 * (i % 2); steady.push([t, 1.6 + 0.15 * Math.sin(i)]); }
+  assert.equal(A.derive({ mode: 1, dur: Math.ceil(t), dist: 1, series: [], speed: [], sv: A.strideSpeeds(steady, 1) }).accels, 0);
+});
