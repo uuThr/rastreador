@@ -54,6 +54,8 @@ test('link de leitura: texto e json pela função do Supabase, sem trajeto do GP
     assert.match(t, /Distância: 2,38 km \(GPS do celular: 1,95 km\)/);
     assert.match(t, /Calorias \(estimado\): \d+ kcal/);
     assert.match(t, /FUTEBOL/); assert.match(t, /Passes \(estimado\): 14/);
+    assert.match(t, /Linha do tempo/); assert.match(t, /atividade inteira: 18:03, média 7,9 km\/h/);
+    assert.match(t, /Velocidade média a cada 10 s \(km\/h, do início ao fim\): 7,9 7,9/);
     assert.equal(calls[0].url, 'https://x.supabase.co/rest/v1/rpc/shared_activities');
     assert.equal(calls[0].opt.headers.apikey, 'anon-123');      // só a chave anon
     assert.ok(!JSON.stringify(calls).includes('NAO-PODE'));
@@ -61,6 +63,8 @@ test('link de leitura: texto e json pela função do Supabase, sem trajeto do GP
     const j = await (await fetch(base + '/s/' + TOK + '.json')).json();
     assert.equal(j.atividades.length, 2);
     assert.equal(j.atividades[0].distancia_gps_celular_m, 1950);
+    assert.equal(j.atividades[0].velocidade_a_cada_5s_kmh.length, 217);
+    assert.equal(j.atividades[0].linha_do_tempo[0].tipo, 'atividade inteira');
     assert.ok(!/"pts"|"lat"|"lon"|"sv"|"speed"|"series"/.test(JSON.stringify(j)));
 
     assert.equal((await fetch(base + '/s/' + 'b'.repeat(32))).status, 404);   // chave errada ou revogada
