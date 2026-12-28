@@ -4,7 +4,7 @@
 (function (root) {
   'use strict';
   const BLK_N = 45, BLK_B = 4 + 45 * 9, HDR = 12;
-  const VER = 5;                       // versão da análise: registros antigos são reprocessados
+  const VER = 6;                       // versão da análise: registros antigos são reprocessados
   const SWING_ON = 120, SWING_OFF = 40, STRIDE_MIN_S = 0.4;   // balanço: entra > 120 °/s, sai < 40 °/s
   // toque na bola (tornozelo): balanço ≥ 700 °/s, ≥ 1,5× as passadas recentes e impacto ≥ 3 g
   const TOUCH_GYRO = 700, TOUCH_REL = 1.5, TOUCH_G = 3;
@@ -249,9 +249,13 @@
     a.vmove = a.moveS ? (a.dist || dSum) / a.moveS * 3.6 : 0;
     a.hsDist = spd.reduce((x, v) => x + (v >= HSR ? v : 0), 0);                  // m acima de 19,8 km/h
     a.mpm = a.dur ? (a.dist || dSum) / (a.dur / 60) : 0;                         // metros por minuto
-    // acelerações: ganho ≥ 2 m/s (7,2 km/h) em até 3 s (a velocidade já vem suavizada em 3 s)
-    let acc = 0, aRef = -9;
-    for (let i = 3; i < spd.length; i++) if (sp(i) - Math.min(sp(i - 1), sp(i - 2), sp(i - 3)) >= 2 && i - aRef > 4) { acc++; aRef = i; }
+    // acelerações: ganho ≥ 2 m/s (7,2 km/h) em até 5 s — amador leva uns 4–5 s pra chegar no topo,
+    // e a velocidade já vem suavizada em 3 s. Uma por arrancada (espera 6 s pra contar outra).
+    let acc = 0, aRef = -99;
+    for (let i = 1; i < spd.length; i++) {
+      let lo = Infinity; for (let j = Math.max(0, i - 5); j < i; j++) lo = Math.min(lo, sp(j));
+      if (sp(i) - lo >= 2 && i - aRef > 6) { acc++; aRef = i; }
+    }
     a.accels = acc;
     // parciais por km, pela distância do sensor
     const splits = []; let cum = 0, k = 1, last = 0;
